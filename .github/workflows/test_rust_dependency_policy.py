@@ -194,6 +194,62 @@ class GitTokenTests(unittest.TestCase):
                 result.stdout.splitlines(),
             )
 
+    def run_with_fakes(self, step_name, env, fakes):
+        """Runs a step's script with stand-ins on PATH that log their
+        arguments, and returns the process and the logged calls."""
+        step = self.step(step_name)
+        bin_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(bin_dir)]))
+        log = bin_dir / "calls.log"
+        for name, body in fakes.items():
+            fake = bin_dir / name
+            fake.write_text(
+                "#!/bin/sh\n"
+                f'echo "{name} $*" >> "{log}"\n' + body
+            )
+            fake.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-c", step["run"]],
+            env={**os.environ, **env, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+            capture_output=True, text=True, timeout=60,
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        return result, calls
+
+    def test_submodules_initialized_shallow_and_only_when_named(self):
+        step = self.step("Initialize submodules")
+        self.assertTrue(condition_holds(step["if"], {"submodules": "a"}))
+        self.assertFalse(condition_holds(step["if"], {}))
+        result, calls = self.run_with_fakes(
+            "Initialize submodules",
+            {"SUBMODULES": "  vendor/a\n vendor/b \n"},
+            {"git": "exit 0\n"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            calls, ["git submodule update --init --depth 1 -- vendor/a vendor/b"]
+        )
+
+    def test_present_toolchain_not_reinstalled(self):
+        result, calls = self.run_with_fakes(
+            "Install toolchain", {"TOOLCHAIN": "stable"}, {"rustup": "exit 0\n"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["rustup run stable cargo --version"])
+
+    def test_missing_toolchain_installed_minimal(self):
+        # `rustup run` fails for the missing toolchain; install succeeds.
+        result, calls = self.run_with_fakes(
+            "Install toolchain",
+            {"TOOLCHAIN": "nightly-2026-05-01"},
+            {"rustup": '[ "$1" = run ] && exit 1\nexit 0\n'},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [
+            "rustup run nightly-2026-05-01 cargo --version",
+            "rustup toolchain install nightly-2026-05-01 --profile minimal --no-self-update",
+        ])
+
     def test_guard_stops_a_token_for_the_whole_installation(self):
         names = [step["name"] for step in self.steps]
         guard = self.step("Check git dependency inputs")

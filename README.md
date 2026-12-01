@@ -208,6 +208,18 @@ applies, and `manifest-paths` are relative to it:
       working-directory: native/rust
 ```
 
+A workspace with members inside a submodule names those submodules in `submodules` (paths from the
+repository root; public only, since they are fetched without credentials). One whose manifest needs
+nightly cargo, such as for `cargo-features`, names a nightly in `toolchain`; the workflow installs it
+with the minimal profile if the runner lacks it:
+
+```yaml
+    with:
+      working-directory: contracts
+      submodules: contracts/vendor/test-contracts
+      toolchain: nightly-2026-05-01
+```
+
 ```yaml
 jobs:
   dependency-policy:
