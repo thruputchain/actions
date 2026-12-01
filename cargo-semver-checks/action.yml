@@ -59,6 +59,10 @@ inputs:
     description: 'cargo-semver-checks version to install, e.g. 0.50.0. Empty installs the latest release. Pin it so a new lint release cannot turn CI red without a repo change. The rustdoc JSON it reads comes from whichever toolchain the repo resolves to (rust-toolchain.toml or the runner default), so pin that too.'
     required: false
     default: ''
+  target-dir:
+    description: 'Cargo target directory shared by every rustdoc build, baseline and current. Empty uses a fresh directory under RUNNER_TEMP. Point it at a directory your runner caches between jobs to reuse dependency builds from earlier runs. Keep it apart from your regular target directory: these builds use different RUSTFLAGS, so sharing it would rebuild both.'
+    required: false
+    default: ''
 
 outputs:
   baseline:
@@ -193,6 +197,7 @@ runs:
         TARGET: ${{ inputs.target }}
         REGISTRY_NAME: ${{ inputs.registry-name }}
         REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        TARGET_DIR: ${{ inputs.target-dir }}
       run: |
         set -euo pipefail
         source "$HOME/.cargo/env"
@@ -315,9 +320,18 @@ runs:
           ARGS+=(--target "$TARGET")
         fi
 
+        # cargo-semver-checks builds each package's rustdoc in its own
+        # placeholder workspace, and without CARGO_TARGET_DIR each of those
+        # gets its own target directory, so every package, baseline and
+        # current, checks its whole dependency tree from scratch. One shared
+        # directory builds each dependency once. The rustdoc JSON of a
+        # package's two sides lands at the same path, but each is parsed as
+        # soon as it is built, so neither overwrites the other unread.
+        export CARGO_TARGET_DIR="${TARGET_DIR:-${RUNNER_TEMP:?}/cargo-semver-checks-target}"
+
         echo "baseline=$BASELINE" >> "$GITHUB_OUTPUT"
         echo "skipped=false" >> "$GITHUB_OUTPUT"
-        echo "Running: cargo semver-checks ${ARGS[*]}"
+        echo "Running: cargo semver-checks ${ARGS[*]} (target dir: $CARGO_TARGET_DIR)"
         cargo semver-checks "${ARGS[@]}"
 
 branding:
