@@ -120,6 +120,13 @@ jobs:
           SUBMODULES: ${{ inputs.submodules }}
         run: |
           set -euo pipefail
+          # GitHub wants a key for SSH even to public repositories, and this
+          # job has none, so fetch .gitmodules' GitHub SSH URLs anonymously
+          # over HTTPS. The rewrite lives only in this step's environment.
+          rewrite="url.https://github.com/.insteadOf"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="$rewrite" GIT_CONFIG_VALUE_0="git@github.com:"
+          export GIT_CONFIG_KEY_1="$rewrite" GIT_CONFIG_VALUE_1="ssh://git@github.com/"
           read -r -d '' -a paths <<< "$SUBMODULES" || true
           git submodule update --init --depth 1 -- "${paths[@]}"
 

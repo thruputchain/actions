@@ -10,6 +10,7 @@ Run with Python + PyYAML and git:
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -210,7 +211,11 @@ class GitTokenTests(unittest.TestCase):
             fake.chmod(0o755)
         result = subprocess.run(
             ["bash", "-c", step["run"]],
-            env={**os.environ, **env, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+            env={
+                **{k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")},
+                **env,
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            },
             capture_output=True, text=True, timeout=60,
         )
         calls = log.read_text().splitlines() if log.exists() else []
@@ -229,6 +234,31 @@ class GitTokenTests(unittest.TestCase):
         self.assertEqual(
             calls, ["git submodule update --init --depth 1 -- vendor/a vendor/b"]
         )
+
+    def test_submodule_ssh_urls_fetched_over_https(self):
+        # The stand-in git asks the real one how it would expand each URL
+        # under the step's environment.
+        real_git = shutil.which("git")
+        urls = {
+            "git@github.com:owner/dep.git": "https://github.com/owner/dep.git",
+            "ssh://git@github.com/owner/dep.git": "https://github.com/owner/dep.git",
+            "https://github.com/owner/dep.git": "https://github.com/owner/dep.git",
+            "git@gitlab.com:owner/dep.git": "git@gitlab.com:owner/dep.git",
+        }
+        expand = "".join(
+            f'echo "{url} $({real_git} ls-remote --get-url "{url}")"\n' for url in urls
+        )
+        env = {
+            "SUBMODULES": "vendor/a",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        result, _ = self.run_with_fakes(
+            "Initialize submodules", env, {"git": expand},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        fetched = dict(line.split(" ", 1) for line in result.stdout.splitlines())
+        self.assertEqual(fetched, urls)
 
     def test_present_toolchain_not_reinstalled(self):
         result, calls = self.run_with_fakes(
