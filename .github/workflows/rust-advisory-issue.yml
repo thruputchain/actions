@@ -39,6 +39,13 @@ on:
         type: string
         required: false
         default: "Dependency advisory scan failing on main"
+      working-directory:
+        description: >-
+          The scan's working-directory, named in the issue's command for
+          reproducing the failure.
+        type: string
+        required: false
+        default: "."
 
 jobs:
   file-issue:
@@ -53,6 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_TITLE: ${{ inputs.issue-title }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
           import json
           import os
@@ -65,6 +73,7 @@ jobs:
           REPO = os.environ["GITHUB_REPOSITORY"]
           TOKEN = os.environ["GH_TOKEN"]
           TITLE = os.environ["ISSUE_TITLE"]
+          WORKDIR = os.environ["WORKING_DIRECTORY"].rstrip("/") or "."
 
           def call(path, data=None):
               request = urllib.request.Request(
@@ -98,11 +107,14 @@ jobs:
           run_url = "{}/{}/actions/runs/{}".format(
               os.environ["GITHUB_SERVER_URL"], REPO, os.environ["GITHUB_RUN_ID"]
           )
+          reproduce = "cargo deny --all-features --locked check advisories"
+          if WORKDIR != ".":
+              reproduce = "cd {} && {}".format(WORKDIR, reproduce)
           body = (
               "The scheduled `cargo deny check advisories` run failed: " + run_url + "\n\n"
               "A new advisory may have been filed against a dependency already "
               "pinned in `Cargo.lock`. Reproduce locally with:\n\n"
-              "    cargo deny --all-features --locked check advisories\n"
+              "    " + reproduce + "\n"
           )
 
           existing = find_open_issue()

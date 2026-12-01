@@ -37,10 +37,12 @@ OTHER_URLS = [
 # Called as `cargo deny --manifest-path <path> ...`, once per manifest.
 FAKE_CARGO = """#!/bin/sh
 echo "manifest=$3"
+echo "cwd=$(pwd -P)"
 echo "fetch-with-cli=${CARGO_NET_GIT_FETCH_WITH_CLI:-}"
 for url in $URLS; do
   echo "$url $(git ls-remote --get-url "$url")"
 done
+exit "${FAKE_CARGO_STATUS:-0}"
 """
 
 
@@ -66,14 +68,16 @@ class GitTokenTests(unittest.TestCase):
     def step(self, name):
         return next(step for step in self.steps if step["name"] == name)
 
-    def run_check(self, token, manifest_paths=""):
-        """Runs the check step with the fake cargo and returns, per URL,
-        what git fetches instead, CARGO_NET_GIT_FETCH_WITH_CLI, and the
-        manifests checked, in order."""
+    def run_step(self, token, manifest_paths="", working_directory=".",
+                 cargo_status=0):
+        """Runs the check step with the fake cargo from a scratch repository
+        root holding working_directory, and returns the finished process and
+        that root."""
         step = self.step("Check dependency policy")
         bindings = {
             "${{ inputs.toolchain }}": "stable",
             "${{ inputs.checks }}": "",
+            "${{ inputs.working-directory }}": working_directory,
             "${{ inputs.manifest-paths }}": manifest_paths,
             "${{ inputs.registry-name }}": "",
             "${{ secrets.registry-token }}": "",
@@ -82,12 +86,18 @@ class GitTokenTests(unittest.TestCase):
         }
         bin_dir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(bin_dir)]))
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(root)]))
+        (root / (working_directory or ".")).mkdir(parents=True, exist_ok=True)
         cargo = bin_dir / "cargo"
         cargo.write_text(FAKE_CARGO)
         cargo.chmod(0o755)
+        # The step sets these itself; one inherited from the shell running
+        # the tests would read as the step's.
         env = {
             key: value for key, value in os.environ.items()
             if not key.startswith("GIT_CONFIG")
+            and key != "CARGO_NET_GIT_FETCH_WITH_CLI"
         }
         env.update(
             {var: bindings[expression] for var, expression in step["env"].items()},
@@ -95,11 +105,19 @@ class GitTokenTests(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             URLS=" ".join(OWNER_URLS + OTHER_URLS),
+            FAKE_CARGO_STATUS=str(cargo_status),
         )
         result = subprocess.run(
-            ["bash", "-c", step["run"]], env=env,
+            ["bash", "-c", step["run"]], env=env, cwd=root,
             capture_output=True, text=True, timeout=60,
         )
+        return result, root
+
+    def run_check(self, token, manifest_paths=""):
+        """Runs the check step with the fake cargo and returns, per URL,
+        what git fetches instead, CARGO_NET_GIT_FETCH_WITH_CLI, and the
+        manifests checked, in order."""
+        result, _ = self.run_step(token, manifest_paths)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # Skip workflow commands such as ::group::.
         lines = [l for l in result.stdout.splitlines() if not l.startswith("::")]
@@ -136,6 +154,45 @@ class GitTokenTests(unittest.TestCase):
             "", "a/Cargo.toml Cargo.toml\n  b/Cargo.toml\n./Cargo.toml\n"
         )
         self.assertEqual(manifests, ["Cargo.toml", "a/Cargo.toml", "b/Cargo.toml"])
+
+    def test_root_is_the_default_working_directory(self):
+        for working_directory in (".", ""):
+            result, root = self.run_step("", working_directory=working_directory)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"cwd={root}", result.stdout.splitlines())
+
+    def test_working_directory_holds_the_workspaces(self):
+        result, root = self.run_step(
+            "", "../tool/Cargo.toml", working_directory="ws/rust/",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(
+            [l for l in lines if l.startswith("cwd=")],
+            [f"cwd={root / 'ws' / 'rust'}"] * 2,
+        )
+        self.assertEqual(
+            [l.split("=", 1)[1] for l in lines if l.startswith("manifest=")],
+            ["Cargo.toml", "../tool/Cargo.toml"],
+        )
+        self.assertEqual(
+            [l for l in lines if l.startswith("::group::")],
+            ["::group::ws/rust/Cargo.toml", "::group::ws/rust/../tool/Cargo.toml"],
+        )
+
+    def test_failure_names_the_manifest_from_the_root(self):
+        for working_directory, annotated in (
+            (".", "Cargo.toml"),
+            ("./ws/rust", "ws/rust/Cargo.toml"),
+        ):
+            result, _ = self.run_step(
+                "", working_directory=working_directory, cargo_status=1,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(
+                f"::error file={annotated}::dependency policy check failed",
+                result.stdout.splitlines(),
+            )
 
     def test_guard_stops_a_token_for_the_whole_installation(self):
         names = [step["name"] for step in self.steps]

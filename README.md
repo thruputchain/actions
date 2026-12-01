@@ -199,6 +199,15 @@ list their manifests in `manifest-paths`; the root `deny.toml` applies to each:
       manifest-paths: tools/runner/Cargo.toml
 ```
 
+A repository whose Rust workspace is not at its root names that directory in
+`working-directory`. The workspace there is checked instead of the root one, its `deny.toml`
+applies, and `manifest-paths` are relative to it:
+
+```yaml
+    with:
+      working-directory: native/rust
+```
+
 ```yaml
 jobs:
   dependency-policy:
@@ -210,7 +219,8 @@ jobs:
 ### rust-advisory-issue
 
 Files (or comments on) a tracking issue when a scheduled advisory scan fails. Pair it with
-`rust-dependency-policy` as a job that runs on its failure; the job needs `issues: write`.
+`rust-dependency-policy` as a job that runs on its failure; the job needs `issues: write`. Pass the
+scan's `working-directory` too, if it has one, so the issue's reproduction command runs there.
 
 ```yaml
 jobs:
