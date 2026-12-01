@@ -50,10 +50,22 @@ on:
         description: >-
           RUSTUP_TOOLCHAIN for the check. Defaults to the runner's preinstalled
           `stable`: cargo-deny doesn't need to compile anything and honouring a
-          repo's rust-toolchain.toml would download a whole toolchain.
+          repo's rust-toolchain.toml would download a whole toolchain. A
+          workspace whose manifest needs nightly cargo (`cargo-features`) names
+          a nightly here; one the runner lacks is installed with the minimal
+          profile.
         type: string
         required: false
         default: stable
+      submodules:
+        description: >-
+          Submodules to initialize before the check, as paths from the
+          repository root separated by whitespace, for a workspace with members
+          inside a submodule. They are fetched without credentials, so each
+          must be public.
+        type: string
+        required: false
+        default: ""
       registry-name:
         description: >-
           Private cargo registry the graph resolves against, as named in
@@ -100,6 +112,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # cargo metadata reads every workspace member's manifest.
+      - name: Initialize submodules
+        if: inputs.submodules != ''
+        env:
+          SUBMODULES: ${{ inputs.submodules }}
+        run: |
+          set -euo pipefail
+          # GitHub wants a key for SSH even to public repositories, and this
+          # job has none, so fetch .gitmodules' GitHub SSH URLs anonymously
+          # over HTTPS. The rewrite lives only in this step's environment.
+          rewrite="url.https://github.com/.insteadOf"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="$rewrite" GIT_CONFIG_VALUE_0="git@github.com:"
+          export GIT_CONFIG_KEY_1="$rewrite" GIT_CONFIG_VALUE_1="ssh://git@github.com/"
+          read -r -d '' -a paths <<< "$SUBMODULES" || true
+          git submodule update --init --depth 1 -- "${paths[@]}"
+
+      - name: Install toolchain
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          if ! rustup run "$TOOLCHAIN" cargo --version >/dev/null 2>&1; then
+            rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+          fi
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@682ce6c3c696a4cd5168a05f98e51aa02b877941 # v2.89.1
