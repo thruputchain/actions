@@ -21,6 +21,11 @@ pull request is checked against the last release of its own branch history.
 - Skips (with a notice) packages a git baseline doesn't have, such as crates
   added or renamed since the last release; see
   [New and renamed packages](#new-and-renamed-packages)
+- Skips (with a notice) packages whose version bump is major, before building
+  anything; see [Major bumps](#major-bumps)
+- Shares one target directory across every rustdoc build, so dependencies are
+  built once rather than once per package and side; see
+  [Build time](#build-time)
 
 ## Requirements
 
@@ -131,6 +136,7 @@ check, and one that carries the credential caveat below.
 | `registry-name` | No | `thruput` | Private registry name as defined in `.cargo/config.toml`. |
 | `registry-token` | No | `''` | Auth token for the private registry. |
 | `semver-checks-version` | No | `''` | `cargo-semver-checks` version to install. Empty installs the latest release. |
+| `target-dir` | No | `''` | Target directory shared by every rustdoc build. Empty uses a fresh one under `RUNNER_TEMP`. See [Build time](#build-time). |
 
 ## Outputs
 
@@ -174,6 +180,51 @@ registry needs that registry defined, by `.cargo/config.toml` or by a
 `CARGO_REGISTRIES_<NAME>_INDEX` variable on the step. A registry baseline
 (`baseline-version`) isn't inspected, so a package it lacks still fails the
 check.
+
+## Major bumps
+
+A major release may break anything, so for a package whose version change is
+major by cargo's rules (the left-most non-zero component changed: `1.4.2` ->
+`2.0.0`, `0.70.0` -> `0.71.0`, `0.0.3` -> `0.0.4`) `cargo-semver-checks` skips
+every lint and reports `0 checks: 0 pass, N skip`. It finds that out only after
+building the package's rustdoc for both the baseline and the current tree, so
+for a `0.x` workspace, where every `0.y.0` release is a major bump, that is the
+whole run's cost for nothing.
+
+The action compares each package's version with the baseline's first
+(`major-bump-packages.sh`, `cargo metadata` only), leaves the major bumps out
+with a notice, and skips the check when nothing is left. Patch releases of a
+`0.x` crate (`0.66.0` -> `0.66.1`) and minor releases from `1.0` on are checked
+as before. Setting `release-type` overrides the version numbers, so it turns
+this off and every package is checked.
+
+## Build time
+
+`cargo-semver-checks` builds each package's rustdoc JSON, baseline and
+current, in a placeholder workspace of its own, one package at a time. Left to
+itself, each placeholder gets its own target directory, so every build checks
+the package's whole dependency tree from scratch, and a package's baseline
+build costs as much as its current one. The tool has no setting to build in
+parallel, and each `cargo doc` already uses every core.
+
+The action sets `CARGO_TARGET_DIR` to one directory for the whole run, so each
+dependency is built once. Timed with `cargo-semver-checks` 0.50.0 on
+`thruput-protocol-rs` (11 packages, baseline and current, on 4 cores):
+
+| Target directory | Wall time |
+| --- | --- |
+| Per placeholder (the tool's default) | 409 s |
+| Shared, empty | 111 s |
+| Shared, kept from an earlier run | 37 s |
+
+The lint results are the same either way: a removed public method was reported
+identically in both modes.
+
+For the last row, set `target-dir` to a directory your runner keeps between
+jobs (a cache volume, or a path you save and restore with a cache action). Keep
+it apart from the regular `target/`: these builds add `--cap-lints=allow` to
+`RUSTFLAGS`, so sharing a directory with normal builds rebuilds both every
+time. The shared directory used about 1.1 GB.
 
 ## Feature selection
 

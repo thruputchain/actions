@@ -59,6 +59,10 @@ inputs:
     description: 'cargo-semver-checks version to install, e.g. 0.50.0. Empty installs the latest release. Pin it so a new lint release cannot turn CI red without a repo change. The rustdoc JSON it reads comes from whichever toolchain the repo resolves to (rust-toolchain.toml or the runner default), so pin that too.'
     required: false
     default: ''
+  target-dir:
+    description: 'Cargo target directory shared by every rustdoc build, baseline and current. Empty uses a fresh directory under RUNNER_TEMP. Point it at a directory your runner caches between jobs to reuse dependency builds from earlier runs. Keep it apart from your regular target directory: these builds use different RUSTFLAGS, so sharing it would rebuild both.'
+    required: false
+    default: ''
 
 outputs:
   baseline:
@@ -185,6 +189,7 @@ runs:
         EXCLUDE: ${{ inputs.exclude }}
         BASELINE_ARG: ${{ steps.baseline.outputs.baseline-arg }}
         BASELINE_REV: ${{ steps.baseline.outputs.rev }}
+        BASELINE_VERSION: ${{ inputs.baseline-version }}
         ACTION_PATH: ${{ github.action_path }}
         FEATURE_MODE: ${{ inputs.feature-mode }}
         FEATURES: ${{ inputs.features }}
@@ -192,6 +197,7 @@ runs:
         TARGET: ${{ inputs.target }}
         REGISTRY_NAME: ${{ inputs.registry-name }}
         REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        TARGET_DIR: ${{ inputs.target-dir }}
       run: |
         set -euo pipefail
         source "$HOME/.cargo/env"
@@ -219,6 +225,24 @@ runs:
           listed "$1" "$NEW" || return 1
           echo "::notice::Skipping $1: $BASELINE_REV doesn't have it, so there is no earlier API to compare"
         }
+
+        # A package whose version change is major (0.70 -> 0.71, 1.x -> 2.0)
+        # may break anything, so cargo-semver-checks skips every lint for it,
+        # but only after building its rustdoc for both trees. Leave it out up
+        # front. A forced release type replaces the version numbers, so then
+        # every package is checked.
+        MAJOR=""
+        if [ -z "$RELEASE_TYPE" ]; then
+          if [ -n "$BASELINE_REV" ]; then
+            MAJOR=$(bash "$ACTION_PATH/major-bump-packages.sh" "$CARGO_TOML_PATH" "$BASELINE_REV")
+          elif [ -n "$BASELINE_VERSION" ]; then
+            MAJOR=$(bash "$ACTION_PATH/major-bump-packages.sh" "$CARGO_TOML_PATH" --version "$BASELINE_VERSION")
+          fi
+        fi
+        skip_major() { # skip_major <package>: true, with a notice, if its bump is major
+          listed "$1" "$MAJOR" || return 1
+          echo "::notice::Skipping $1: its version bump since $BASELINE is major, so every semver lint passes"
+        }
         nothing_to_check() { # nothing_to_check <notice>: skip the check, as the outputs say
           echo "::notice::$1"
           echo "baseline=" >> "$GITHUB_OUTPUT"
@@ -235,11 +259,12 @@ runs:
           SELECTED=0
           for package in $PACKAGES; do
             skip_new "$package" && continue
+            skip_major "$package" && continue
             ARGS+=(--package "$package")
             SELECTED=$((SELECTED + 1))
           done
           if [ "$SELECTED" -eq 0 ]; then
-            nothing_to_check "$BASELINE_REV has none of the packages to check; skipping semver checks"
+            nothing_to_check "$BASELINE leaves none of the packages to check; skipping semver checks"
           fi
         else
           ARGS+=(--workspace)
@@ -251,15 +276,20 @@ runs:
             skip_new "$package"
             ARGS+=(--exclude "$package")
           done
+          for package in $MAJOR; do
+            listed "$package" "$EXCLUDE" && continue
+            skip_major "$package"
+            ARGS+=(--exclude "$package")
+          done
           # cargo-semver-checks fails when no package left has a library
           # target ("no crates with library targets selected").
-          if [ -n "$NEW" ]; then
+          if [ -n "$NEW$MAJOR" ]; then
             LEFT=0
             while read -r package; do
-              listed "$package" "$EXCLUDE $NEW" || LEFT=$((LEFT + 1))
+              listed "$package" "$EXCLUDE $NEW $MAJOR" || LEFT=$((LEFT + 1))
             done < <(bash "$ACTION_PATH/checkable-packages.sh" "$CARGO_TOML_PATH")
             if [ "$LEFT" -eq 0 ]; then
-              nothing_to_check "$BASELINE_REV has none of the workspace's packages left to check; skipping semver checks"
+              nothing_to_check "$BASELINE leaves none of the workspace's packages to check; skipping semver checks"
             fi
           fi
         fi
@@ -290,9 +320,18 @@ runs:
           ARGS+=(--target "$TARGET")
         fi
 
+        # cargo-semver-checks builds each package's rustdoc in its own
+        # placeholder workspace, and without CARGO_TARGET_DIR each of those
+        # gets its own target directory, so every package, baseline and
+        # current, checks its whole dependency tree from scratch. One shared
+        # directory builds each dependency once. The rustdoc JSON of a
+        # package's two sides lands at the same path, but each is parsed as
+        # soon as it is built, so neither overwrites the other unread.
+        export CARGO_TARGET_DIR="${TARGET_DIR:-${RUNNER_TEMP:?}/cargo-semver-checks-target}"
+
         echo "baseline=$BASELINE" >> "$GITHUB_OUTPUT"
         echo "skipped=false" >> "$GITHUB_OUTPUT"
-        echo "Running: cargo semver-checks ${ARGS[*]}"
+        echo "Running: cargo semver-checks ${ARGS[*]} (target dir: $CARGO_TARGET_DIR)"
         cargo semver-checks "${ARGS[@]}"
 
 branding:
