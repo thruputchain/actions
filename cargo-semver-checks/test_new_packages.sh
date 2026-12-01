@@ -146,4 +146,41 @@ workspace "$R" lib bin pmacro private cdylib
 check "library-like targets, publish = false included" "cdylib lib private" \
   "$(bash "$HERE/checkable-packages.sh" "$R/Cargo.toml" | paste -sd ' ' -)"
 
+# ---- major-bump-packages.sh: bumps that leave cargo-semver-checks no lint ----
+MAJOR_SCRIPT="$HERE/major-bump-packages.sh"
+major_bumps() { # major_bumps <repo> <args>...: the script's output, one line
+  local dir="$1"; shift
+  (cd "$dir" && bash "$MAJOR_SCRIPT" Cargo.toml "$@") | paste -sd ' ' -
+}
+versioned() { # versioned <dir> <name> <version>
+  crate "$1" "$2"
+  sed -i.bak "s/^version = .*/version = \"$3\"/" "$1/Cargo.toml" && rm "$1/Cargo.toml.bak"
+}
+bump() { # bump <old> <new>: the script's verdict on one crate going old -> new
+  local dir="$TMP/bump-$1-$2"
+  repo "$dir"
+  versioned "$dir/a" a "$1"; workspace "$dir" a; commit "$dir" base
+  versioned "$dir/a" a "$2"; git -C "$dir" add -A; git -C "$dir" commit -qm bump --allow-empty
+  if [ -n "$(major_bumps "$dir" base)" ]; then echo major; else echo checked; fi
+}
+check "0.y minor bump is major"         major   "$(bump 0.70.0 0.71.0)"
+check "0.y patch bump is checked"       checked "$(bump 0.66.0 0.66.1)"
+check "0.0.z patch bump is major"       major   "$(bump 0.0.3 0.0.4)"
+check "x.y major bump is major"         major   "$(bump 1.4.2 2.0.0)"
+check "x.y minor bump is checked"       checked "$(bump 1.4.2 1.5.0)"
+check "unchanged version is checked"    checked "$(bump 0.3.0 0.3.0)"
+check "pre-release-only change is left to the tool" checked "$(bump 1.0.0-rc.1 1.0.0)"
+
+R="$TMP/major-mixed"
+repo "$R"
+versioned "$R/a" a 0.1.0; versioned "$R/b" b 0.1.0
+workspace "$R" a b
+commit "$R" v0.1.0
+versioned "$R/a" a 0.2.0; versioned "$R/b" b 0.1.1; crate "$R/c" c
+workspace "$R" a b c
+commit "$R"
+check "only the major bump is listed; a new crate isn't" "a" "$(major_bumps "$R" v0.1.0)"
+check "registry baseline compares every package, new or not, to one version" "b c" \
+  "$(major_bumps "$R" --version 0.2.0)"
+
 exit "$FAILED"
