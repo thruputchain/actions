@@ -1,7 +1,9 @@
-"""Offline tests for rust-dependency-policy's git dependency token: the input
-guard and the URL rewrite, run straight from the workflow the way
-cargo-publish/test_action_steps.py runs its steps. A stand-in for cargo
-reports how git expands each URL instead of running cargo-deny.
+"""Offline tests for rust-dependency-policy: the git dependency token's input
+guard and URL rewrite, the workspaces checked, and the choice between
+cargo-deny's checks and the cooldown check. Steps run straight from the
+workflow the way cargo-publish/test_action_steps.py runs its steps. A
+stand-in for cargo reports what it was asked, and how git expands each URL,
+instead of running cargo-deny or cargo-cooldown-check.
 
 Run with Python + PyYAML and git:
     python3 .github/workflows/test_rust_dependency_policy.py
@@ -35,9 +37,22 @@ OTHER_URLS = [
     "https://github.com/other/dep.git",
 ]
 
-# Called as `cargo deny --manifest-path <path> ...`, once per manifest.
+# Called as `cargo deny --manifest-path <path> ...`, once per manifest, and,
+# for the cooldown check, as `cargo metadata ...` then `cargo cooldown-check`
+# from each workspace. Every call is also logged to $CALL_LOG, since the step
+# discards cargo metadata's output.
 FAKE_CARGO = """#!/bin/sh
+case "$1" in
+  metadata)
+    echo "metadata:$(pwd -P)" >> "$CALL_LOG"
+    exit "${FAKE_METADATA_STATUS:-0}" ;;
+  cooldown-check)
+    echo "cooldown:$(pwd -P)" >> "$CALL_LOG"
+    exit "${FAKE_COOLDOWN_STATUS:-0}" ;;
+esac
 echo "manifest=$3"
+shift 8
+echo "deny-checks=$*" >> "$CALL_LOG"
 echo "cwd=$(pwd -P)"
 echo "fetch-with-cli=${CARGO_NET_GIT_FETCH_WITH_CLI:-}"
 for url in $URLS; do
@@ -70,14 +85,16 @@ class GitTokenTests(unittest.TestCase):
         return next(step for step in self.steps if step["name"] == name)
 
     def run_step(self, token, manifest_paths="", working_directory=".",
-                 cargo_status=0):
+                 cargo_status=0, checks="", cooldown_policy=True,
+                 metadata_status=0, cooldown_status=0):
         """Runs the check step with the fake cargo from a scratch repository
         root holding working_directory, and returns the finished process and
-        that root."""
+        that root. Unless cooldown_policy is false, each workspace has a
+        .cargo/cooldown.toml."""
         step = self.step("Check dependency policy")
         bindings = {
             "${{ inputs.toolchain }}": "stable",
-            "${{ inputs.checks }}": "",
+            "${{ inputs.checks }}": checks,
             "${{ inputs.working-directory }}": working_directory,
             "${{ inputs.manifest-paths }}": manifest_paths,
             "${{ inputs.registry-name }}": "",
@@ -89,7 +106,13 @@ class GitTokenTests(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(bin_dir)]))
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(root)]))
-        (root / (working_directory or ".")).mkdir(parents=True, exist_ok=True)
+        ws = root / (working_directory or ".")
+        ws.mkdir(parents=True, exist_ok=True)
+        if cooldown_policy:
+            for manifest in ["Cargo.toml", *manifest_paths.split()]:
+                policy = (ws / manifest).parent / ".cargo"
+                policy.mkdir(parents=True, exist_ok=True)
+                (policy / "cooldown.toml").write_text("cooldown_minutes = 11520\n")
         cargo = bin_dir / "cargo"
         cargo.write_text(FAKE_CARGO)
         cargo.chmod(0o755)
@@ -107,7 +130,11 @@ class GitTokenTests(unittest.TestCase):
             GIT_CONFIG_NOSYSTEM="1",
             URLS=" ".join(OWNER_URLS + OTHER_URLS),
             FAKE_CARGO_STATUS=str(cargo_status),
+            FAKE_METADATA_STATUS=str(metadata_status),
+            FAKE_COOLDOWN_STATUS=str(cooldown_status),
+            CALL_LOG=str(bin_dir / "calls.log"),
         )
+        self.call_log = bin_dir / "calls.log"
         result = subprocess.run(
             ["bash", "-c", step["run"]], env=env, cwd=root,
             capture_output=True, text=True, timeout=60,
@@ -126,7 +153,9 @@ class GitTokenTests(unittest.TestCase):
         fetch_with_cli = next(
             l.split("=", 1)[1] for l in lines if l.startswith("fetch-with-cli=")
         )
-        fetched = dict(l.split(" ", 1) for l in lines if " " in l)
+        fetched = dict(
+            l.split(" ", 1) for l in lines if " " in l and "=" not in l.split(" ")[0]
+        )
         return fetched, fetch_with_cli, manifests
 
     def test_owner_urls_fetch_with_token(self):
@@ -178,7 +207,16 @@ class GitTokenTests(unittest.TestCase):
         )
         self.assertEqual(
             [l for l in lines if l.startswith("::group::")],
-            ["::group::ws/rust/Cargo.toml", "::group::ws/rust/../tool/Cargo.toml"],
+            [
+                "::group::ws/rust/Cargo.toml",
+                "::group::ws/rust/../tool/Cargo.toml",
+                "::group::cooldown: ws/rust/Cargo.toml",
+                "::group::cooldown: ws/rust/../tool/Cargo.toml",
+            ],
+        )
+        self.assertEqual(
+            [l for l in self.calls(result) if l.startswith("cooldown:")],
+            [f"cooldown:{root / 'ws' / 'rust'}", f"cooldown:{root / 'ws' / 'tool'}"],
         )
 
     def test_failure_names_the_manifest_from_the_root(self):
@@ -194,6 +232,147 @@ class GitTokenTests(unittest.TestCase):
                 f"::error file={annotated}::dependency policy check failed",
                 result.stdout.splitlines(),
             )
+
+    def calls(self, result):
+        """What the fake cargo was asked, in order: deny runs by the checks
+        passed, cooldown runs by the directory they ran in."""
+        del result  # read from the log the run just wrote
+        return self.call_log.read_text().splitlines() if self.call_log.exists() else []
+
+    def test_no_checks_named_runs_cargo_deny_s_all_and_cooldown(self):
+        result, root = self.run_step("")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.calls(result),
+            ["deny-checks=", f"metadata:{root}", f"cooldown:{root}"],
+        )
+
+    def test_named_checks_go_to_cargo_deny_without_cooldown(self):
+        result, _ = self.run_step("", checks="advisories")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(result), ["deny-checks=advisories"])
+
+    def test_cooldown_alone_skips_cargo_deny(self):
+        result, root = self.run_step("", checks="cooldown")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(result), [f"metadata:{root}", f"cooldown:{root}"])
+
+    def test_cooldown_is_not_passed_to_cargo_deny(self):
+        result, root = self.run_step("", checks="bans\n cooldown licenses")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.calls(result),
+            ["deny-checks=bans licenses", f"metadata:{root}", f"cooldown:{root}"],
+        )
+
+    def test_missing_cooldown_policy_fails_naming_the_file(self):
+        result, _ = self.run_step(
+            "", working_directory="ws", checks="cooldown", cooldown_policy=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.calls(result), [])
+        self.assertIn(
+            "::error file=ws/Cargo.toml::no ws/.cargo/cooldown.toml, "
+            "so the cooldown policy cannot be checked",
+            result.stdout.splitlines(),
+        )
+
+    def test_root_policy_is_named_from_the_root(self):
+        result, _ = self.run_step("", checks="cooldown", cooldown_policy=False)
+        self.assertIn(
+            "::error file=Cargo.toml::no .cargo/cooldown.toml, "
+            "so the cooldown policy cannot be checked",
+            result.stdout.splitlines(),
+        )
+
+    def test_stale_lockfile_fails_before_cooldown_check_runs(self):
+        result, root = self.run_step("", checks="cooldown", metadata_status=1)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.calls(result), [f"metadata:{root}"])
+        self.assertIn(
+            "::error file=Cargo.toml::dependency cooldown check failed",
+            result.stdout.splitlines(),
+        )
+
+    def test_cooldown_failure_fails_the_run_after_every_workspace(self):
+        result, root = self.run_step(
+            "", "tool/Cargo.toml", checks="cooldown", cooldown_status=1,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            [c for c in self.calls(result) if c.startswith("cooldown:")],
+            [f"cooldown:{root}", f"cooldown:{root / 'tool'}"],
+        )
+
+    def test_cargo_deny_failure_still_runs_cooldown(self):
+        result, root = self.run_step("", cargo_status=1)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"cooldown:{root}", self.calls(result))
+
+    def test_cooldown_tooling_only_when_cooldown_runs(self):
+        install = self.step("Install cargo-cooldown-check")
+        self.assertEqual(
+            install["if"], "inputs.checks == '' || contains(inputs.checks, 'cooldown')"
+        )
+        self.assertEqual(self.step("Install cargo-deny")["if"], "inputs.checks != 'cooldown'")
+
+    def install_cooldown_check(self, tarball_sha256=None, arch="x86_64"):
+        """Runs the install step against a local tarball served by a fake
+        curl, and returns the process, the logged calls and HOME."""
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(work)]))
+        payload = work / "payload"
+        payload.mkdir()
+        (payload / "cargo-cooldown-check").write_text("#!/bin/sh\nexit 0\n")
+        tarball = work / "release.tar.gz"
+        subprocess.run(
+            ["tar", "-czf", str(tarball), "-C", str(payload), "cargo-cooldown-check"],
+            check=True,
+        )
+        digest = subprocess.run(
+            ["sha256sum", str(tarball)], capture_output=True, text=True, check=True,
+        ).stdout.split()[0]
+        home = work / "home"
+        (home / ".cargo" / "bin").mkdir(parents=True)
+        result, calls = self.run_with_fakes(
+            "Install cargo-cooldown-check",
+            {
+                "VERSION": "0.2.0",
+                "SHA256": tarball_sha256 or digest,
+                "HOME": str(home),
+            },
+            {
+                # curl -fsSL -o <file> <url>
+                "curl": f'cp "{tarball}" "$3"\n',
+                "uname": f'[ "$1" = -s ] && echo Linux || echo {arch}\n',
+                "cargo": "exit 0\n",
+            },
+        )
+        return result, calls, home
+
+    def test_cooldown_check_release_downloaded_verified_and_installed(self):
+        result, calls, home = self.install_cooldown_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "https://github.com/NomicFoundation/cargo-cooldown-check/releases/download/"
+            "v0.2.0/cargo-cooldown-check-v0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+            next(c for c in calls if c.startswith("curl ")),
+        )
+        installed = home / ".cargo" / "bin" / "cargo-cooldown-check"
+        self.assertTrue(os.access(installed, os.X_OK))
+        self.assertEqual(calls[-1], "cargo cooldown-check --help")
+
+    def test_cooldown_check_with_the_wrong_digest_is_not_installed(self):
+        result, calls, home = self.install_cooldown_check(tarball_sha256="0" * 64)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((home / ".cargo" / "bin" / "cargo-cooldown-check").exists())
+        self.assertFalse(any(c.startswith("cargo ") for c in calls))
+
+    def test_cooldown_check_refuses_other_architectures(self):
+        result, calls, _ = self.install_cooldown_check(arch="aarch64")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not one for Linux/aarch64", result.stdout)
+        self.assertFalse(any(c.startswith("curl ") for c in calls))
 
     def run_with_fakes(self, step_name, env, fakes):
         """Runs a step's script with stand-ins on PATH that log their
