@@ -184,12 +184,29 @@ jobs:
 
 ### rust-dependency-policy
 
-Runs `cargo deny check` against the caller's `deny.toml`, all four checks by default or the
-subset given in `checks`. Takes an optional private registry name and token, and an optional
-GitHub App for private git dependencies under the caller's owner: `git-app-id` and the
-`git-app-private-key` secret, with the repositories of the dependencies and of their submodules in
-`git-repositories`. The App's installation must cover those repositories; the token reads only them.
-`python3 .github/workflows/test_rust_dependency_policy.py` tests that input check and URL rewrite offline.
+Runs `cargo deny check` against the caller's `deny.toml`, and the cooldown check: all five by
+default, or the subset given in `checks` (`advisories`, `bans`, `licenses`, `sources`,
+`cooldown`).
+
+The cooldown check runs
+[cargo-cooldown-check](https://github.com/NomicFoundation/cargo-cooldown-check) in each
+workspace checked. It installs the release binary named by `cooldown-check-version`, verified
+against `cooldown-check-sha256`; the binary is Linux x86-64 and needs glibc 2.39 or later
+(Ubuntu 24.04 or later). It fails when the lockfile
+takes a crate release younger than that workspace's `.cargo/cooldown.toml` allows, when the
+lockfile is stale, or when the policy file is missing. Exceptions go in
+`.cargo/cooldown-allowlist.toml`.
+
+These checks don't build anything, and build jobs declare `needs:
+dependency-policy` to check dependencies before they do.
+
+Takes an optional private registry name and token, and an optional GitHub App
+for private git dependencies under the caller's owner: `git-app-id` and the
+`git-app-private-key` secret, with the repositories of the dependencies and of
+their submodules in `git-repositories`. The App's installation must cover those
+repositories; the token reads only them. `python3
+.github/workflows/test_rust_dependency_policy.py` tests that input check and
+URL rewrite, the workspaces checked and the choice of checks offline.
 
 The root workspace is always checked. To check other workspaces with their own lockfiles,
 list their manifests in `manifest-paths`; the root `deny.toml` applies to each:
