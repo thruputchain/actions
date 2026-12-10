@@ -12,9 +12,18 @@ what the `workflow-lint` workflow's zizmor policy requires of callers anyway:
 ```
 
 `<commit-sha>` in the examples below stands for such a pin. Dependabot keeps the pins in this
-repository's own workflows current (`.github/dependabot.yml`); the actionlint and zizmor
-binaries that `workflow-lint` downloads are pinned by version and checksum in that workflow's
-inputs and need a manual bump.
+repository's own workflows current (`.github/dependabot.yml`).
+
+The tools the reusable workflows install (cargo-deny, cargo-cooldown-check, actionlint, zizmor) are
+pinned by version, and by checksum where downloaded, in each workflow's top-level `env:`
+(`TOOL_*`). They are constants rather than inputs: a caller gets the versions of the commit it pins
+and moves to new ones by moving its pin. Dependabot can't bump them; they need a manual bump.
+
+The reusable workflows' check steps (`id: check` in `rust-dependency-policy`, `lint` and `zizmor`
+in `workflow-lint`) also run outside CI: a dev tool runs them locally, at the commit a repository
+pins, with the inputs it passes. So their step ids and environment variables are an interface,
+and they must run under macOS's bash 3.2 and BSD tools. The step tests run there in CI. Install
+steps run only on Linux runners and are exempt.
 
 ## Available Actions
 
@@ -172,7 +181,8 @@ Called as a job with `uses:` (not as a step). Each file's header comment shows t
 
 Runs actionlint (with shellcheck and pyflakes), then zizmor, over the caller's workflows and
 action definitions. Optionally shellchecks tracked `*.sh` files and runs an advisory zizmor
-pedantic pass. Requires a Linux x86-64 runner.
+pedantic pass. Requires a Linux x86-64 runner. `python3 .github/workflows/test_workflow_lint.py`
+tests its check steps offline.
 
 ```yaml
 jobs:
@@ -190,9 +200,9 @@ default, or the subset given in `checks` (`advisories`, `bans`, `licenses`, `sou
 
 The cooldown check runs
 [cargo-cooldown-check](https://github.com/NomicFoundation/cargo-cooldown-check) in each
-workspace checked. It installs the release binary named by `cooldown-check-version`, verified
-against `cooldown-check-sha256`; the binary is Linux x86-64 and needs glibc 2.39 or later
-(Ubuntu 24.04 or later). It fails when the lockfile
+workspace checked. It installs the release binary named by `TOOL_COOLDOWN_CHECK_VERSION`,
+verified against `TOOL_COOLDOWN_CHECK_SHA256`; the binary is Linux x86-64 and needs glibc 2.39 or
+later (Ubuntu 24.04 or later). It fails when the lockfile
 takes a crate release younger than that workspace's `.cargo/cooldown.toml` allows, when the
 lockfile is stale, or when the policy file is missing. Exceptions go in
 `.cargo/cooldown-allowlist.toml`.

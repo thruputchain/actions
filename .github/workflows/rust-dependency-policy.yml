@@ -51,26 +51,6 @@ on:
         type: string
         required: false
         default: ""
-      cargo-deny-version:
-        description: "Exact cargo-deny version to install."
-        type: string
-        required: false
-        default: "0.20.2"
-      cooldown-check-version:
-        description: >-
-          Release of NomicFoundation/cargo-cooldown-check to install for the
-          cooldown check. Its Linux x86-64 binary needs glibc 2.39 or later
-          (Ubuntu 24.04 or later).
-        type: string
-        required: false
-        default: "0.2.0"
-      cooldown-check-sha256:
-        description: >-
-          SHA-256 of that release's x86_64-unknown-linux-gnu tarball. Change it
-          together with cooldown-check-version.
-        type: string
-        required: false
-        default: db1ee63715ce52f1c81523976d42e08f9d9a1dffc10bef395454238c49d7db69
       toolchain:
         description: >-
           RUSTUP_TOOLCHAIN for the check. Defaults to the runner's preinstalled
@@ -124,6 +104,18 @@ on:
         description: "Private key for the App identified by git-app-id."
         required: false
 
+# Tool versions are constants, not inputs: every caller gets the versions of
+# the commit it pins, and moves to new ones by moving its pin. A dev tol reads
+# these to check locally with the same versions. The TOOL_ prefix keeps them
+# clear of the CARGO_* names cargo reads as configuration.
+env:
+  TOOL_CARGO_DENY_VERSION: "0.20.2"
+  # cargo-cooldown-check's Linux x86-64 release binary, which needs glibc 2.39
+  # or later (Ubuntu 24.04 or later), and the SHA-256 of its
+  # x86_64-unknown-linux-gnu tarball. Change them together.
+  TOOL_COOLDOWN_CHECK_VERSION: "0.2.0"
+  TOOL_COOLDOWN_CHECK_SHA256: db1ee63715ce52f1c81523976d42e08f9d9a1dffc10bef395454238c49d7db69
+
 jobs:
   dependency-policy:
     name: Dependency policy
@@ -168,7 +160,7 @@ jobs:
         if: inputs.checks != 'cooldown'
         uses: taiki-e/install-action@682ce6c3c696a4cd5168a05f98e51aa02b877941 # v2.89.1
         with:
-          tool: cargo-deny@${{ inputs.cargo-deny-version }}
+          tool: cargo-deny@${{ env.TOOL_CARGO_DENY_VERSION }}
 
       # The release binary, checked against a pinned digest, rather than a
       # build: the release has the same source as later commits, and
@@ -176,9 +168,6 @@ jobs:
       # ~/.cargo/bin, which is already on PATH.
       - name: Install cargo-cooldown-check
         if: inputs.checks == '' || contains(inputs.checks, 'cooldown')
-        env:
-          VERSION: ${{ inputs.cooldown-check-version }}
-          SHA256: ${{ inputs.cooldown-check-sha256 }}
         run: |
           set -euo pipefail
           os="$(uname -s)"
@@ -193,8 +182,8 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf -- "$tmp"' EXIT
           curl -fsSL -o "$tmp/cargo-cooldown-check.tar.gz" \
-            "https://github.com/NomicFoundation/cargo-cooldown-check/releases/download/v${VERSION}/cargo-cooldown-check-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${SHA256}  $tmp/cargo-cooldown-check.tar.gz" | sha256sum -c -
+            "https://github.com/NomicFoundation/cargo-cooldown-check/releases/download/v${TOOL_COOLDOWN_CHECK_VERSION}/cargo-cooldown-check-v${TOOL_COOLDOWN_CHECK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${TOOL_COOLDOWN_CHECK_SHA256}  $tmp/cargo-cooldown-check.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/cargo-cooldown-check.tar.gz" -C "$tmp" cargo-cooldown-check
           install -D -m 0755 "$tmp/cargo-cooldown-check" "$HOME/.cargo/bin/cargo-cooldown-check"
           cargo cooldown-check --help >/dev/null
@@ -221,7 +210,13 @@ jobs:
           repositories: ${{ inputs.git-repositories }}
           permission-contents: read
 
+      # This step also runs locally with a dev tool, on macOS too, so it keeps to
+      # bash 3.2 and POSIX tools. Bash before 4.4 calls an empty array unbound
+      # under set -u, so arrays that may be empty are expanded as
+      # ${a[@]+"${a[@]}"} and tested with [ -n "${a[*]+set}" ], never with
+      # "${a[@]}" or ${#a[@]}.
       - name: Check dependency policy
+        id: check
         env:
           RUSTUP_TOOLCHAIN: ${{ inputs.toolchain }}
           CHECKS: ${{ inputs.checks }}
@@ -279,22 +274,24 @@ jobs:
           # `cooldown` is ours; the rest go to cargo-deny. No checks named
           # means all of them, and an empty list is how cargo-deny runs every
           # check of its own.
+          requested=()
           read -r -d '' -a requested <<< "$CHECKS" || true
           deny_checks=()
           run_deny=true
           run_cooldown=false
-          [ "${#requested[@]}" -eq 0 ] && run_cooldown=true
-          for check in "${requested[@]}"; do
+          [ -z "${requested[*]+set}" ] && run_cooldown=true
+          for check in ${requested[@]+"${requested[@]}"}; do
             case "$check" in
               cooldown) run_cooldown=true ;;
               *) deny_checks+=("$check") ;;
             esac
           done
-          [ "${#requested[@]}" -gt 0 ] && [ "${#deny_checks[@]}" -eq 0 ] && run_deny=false
+          [ -n "${requested[*]+set}" ] && [ -z "${deny_checks[*]+set}" ] && run_deny=false
 
+          extra=()
           read -r -d '' -a extra <<< "$MANIFEST_PATHS" || true
           manifests=(Cargo.toml)
-          for manifest in "${extra[@]}"; do
+          for manifest in ${extra[@]+"${extra[@]}"}; do
             case "$manifest" in
               Cargo.toml | ./Cargo.toml) ;;
               *) manifests+=("$manifest") ;;
@@ -308,7 +305,7 @@ jobs:
               echo "::group::$prefix$manifest"
               if ! cargo deny --manifest-path "$manifest" --all-features \
                   --config "deny.toml" \
-                  --locked check "${deny_checks[@]}"; then
+                  --locked check ${deny_checks[@]+"${deny_checks[@]}"}; then
                 echo "::error file=$prefix$manifest::dependency policy check failed"
                 status=1
               fi
