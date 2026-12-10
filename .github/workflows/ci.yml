@@ -55,6 +55,9 @@ jobs:
       - name: Test the dependency policy's git token offline
         run: |
           "$RUNNER_TEMP/registry-tests-env/bin/python" .github/workflows/test_rust_dependency_policy.py
+      - name: Test that rust-audit passes its inputs through
+        run: |
+          "$RUNNER_TEMP/registry-tests-env/bin/python" .github/workflows/test_rust_audit.py
 
   crates-io-publish:
     name: crates-io-publish against a mock crates.io

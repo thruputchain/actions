@@ -19,7 +19,9 @@ on:
   workflow_call:
     inputs:
       runs-on:
-        description: "Runner label. Any Linux x86-64 runner."
+        description: >-
+          Runner label. Any Linux x86-64 runner; the cooldown check also needs
+          glibc 2.39 or later (Ubuntu 24.04 or later).
         type: string
         required: false
         default: ubuntu-latest
