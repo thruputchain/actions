@@ -69,26 +69,6 @@ on:
         type: boolean
         required: false
         default: false
-      actionlint-version:
-        type: string
-        required: false
-        default: "1.7.12"
-      actionlint-sha256:
-        description: "From the release's published actionlint_<v>_checksums.txt."
-        type: string
-        required: false
-        default: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-      zizmor-version:
-        type: string
-        required: false
-        default: "1.30.1"
-      zizmor-sha256:
-        description: >-
-          zizmor publishes no checksum file, so this is trust-on-first-use:
-          it pins against later tampering with the asset, not provenance.
-        type: string
-        required: false
-        default: "e65324f4430c2717591937edcec90ccbefaf14c174f8ec9415e03ca875b46e1a"
     secrets:
       lint-app-private-key:
         description: "Private key for the App identified by lint-app-id."
@@ -99,6 +79,19 @@ on:
           Optional token for zizmor's online audits, used instead of
           github.token.
         required: false
+
+# Tool versions are constants, not inputs: every caller gets the versions of
+# the commit it pins, and moves to new ones by moving its pin. A dev tool reads
+# these to lint locally with the same versions. The TOOL_ prefix keeps them
+# clear of the ZIZMOR_* names zizmor reads as options.
+env:
+  TOOL_ACTIONLINT_VERSION: "1.7.12"
+  # From the release's published actionlint_<v>_checksums.txt.
+  TOOL_ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+  TOOL_ZIZMOR_VERSION: "1.30.1"
+  # zizmor publishes no checksum file, so this is trust-on-first-use: it pins
+  # against later tampering with the asset, not provenance.
+  TOOL_ZIZMOR_SHA256: "e65324f4430c2717591937edcec90ccbefaf14c174f8ec9415e03ca875b46e1a"
 
 jobs:
   workflow-lint:
@@ -113,11 +106,6 @@ jobs:
           persist-credentials: false
 
       - name: Install linters
-        env:
-          ACTIONLINT_VERSION: ${{ inputs.actionlint-version }}
-          ACTIONLINT_SHA256: ${{ inputs.actionlint-sha256 }}
-          ZIZMOR_VERSION: ${{ inputs.zizmor-version }}
-          ZIZMOR_SHA256: ${{ inputs.zizmor-sha256 }}
         run: |
           set -euo pipefail
 
@@ -182,13 +170,13 @@ jobs:
 
           tmp="$(mktemp -d)"
           curl -fsSL -o "$tmp/actionlint.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  $tmp/actionlint.tar.gz" | sha256sum -c -
+            "https://github.com/rhysd/actionlint/releases/download/v${TOOL_ACTIONLINT_VERSION}/actionlint_${TOOL_ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${TOOL_ACTIONLINT_SHA256}  $tmp/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
 
           curl -fsSL -o "$tmp/zizmor.tar.gz" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ZIZMOR_SHA256}  $tmp/zizmor.tar.gz" | sha256sum -c -
+            "https://github.com/zizmorcore/zizmor/releases/download/v${TOOL_ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${TOOL_ZIZMOR_SHA256}  $tmp/zizmor.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/zizmor.tar.gz" -C "$tmp" zizmor
 
           install -m755 "$tmp/actionlint" "$tmp/zizmor" "$bin/"
@@ -212,7 +200,14 @@ jobs:
       # No token in this step: actionlint, pyflakes and shellcheck run code
       # and read files from the checkout, and must not be able to reach the
       # audit token. zizmor, which needs it, runs in the next step.
+      #
+      # This step and the next also run locally by a dev tool, on macOS too, so
+      # they keep to bash 3.2 and POSIX tools: no mapfile. Bash before 4.4
+      # calls an empty array unbound under set -u, so arrays that may be
+      # empty are expanded as ${a[@]+"${a[@]}"} and tested with
+      # [ -n "${a[*]+set}" ], never with "${a[@]}" or ${#a[@]}.
       - name: Lint
+        id: lint
         env:
           SHELLCHECK_SCRIPTS: ${{ inputs.shellcheck-scripts }}
         run: |
@@ -223,8 +218,9 @@ jobs:
           # actionlint. Lint them directly, in module form so no console
           # script need exist. -I keeps the checkout (the working directory)
           # off sys.path, so a module planted there cannot be imported.
-          mapfile -t py_files < <(git ls-files '*.py')
-          if [ ${#py_files[@]} -gt 0 ]; then
+          py_files=()
+          while IFS= read -r f; do py_files+=("$f"); done < <(git ls-files '*.py')
+          if [ -n "${py_files[*]+set}" ]; then
             printf 'pyflakes: %s\n' "${py_files[@]}"
             python3 -I -m pyflakes "${py_files[@]}"
           else
@@ -232,8 +228,9 @@ jobs:
           fi
 
           if [ "$SHELLCHECK_SCRIPTS" = "true" ]; then
-            mapfile -t sh_files < <(git ls-files '*.sh')
-            if [ ${#sh_files[@]} -gt 0 ]; then
+            sh_files=()
+            while IFS= read -r f; do sh_files+=("$f"); done < <(git ls-files '*.sh')
+            if [ -n "${sh_files[*]+set}" ]; then
               printf 'shellcheck: %s\n' "${sh_files[@]}"
               shellcheck -x --severity=warning "${sh_files[@]}"
             fi
@@ -246,6 +243,7 @@ jobs:
           actionlint -color -pyflakes "$pyflakes_bin"
 
       - name: Audit workflows with zizmor
+        id: zizmor
         env:
           # The App token reads only lint-app-repositories and is revoked by
           # the token action after the job. Callers without an App keep
@@ -269,10 +267,9 @@ jobs:
           # ls-files so definitions are found wherever they live, in either
           # spelling.
           zizmor_inputs=(.github/workflows/)
-          mapfile -t action_files < <(git ls-files | grep -E '(^|/)action\.ya?ml$' || true)
-          if [ ${#action_files[@]} -gt 0 ]; then
-            zizmor_inputs+=("${action_files[@]}")
-          fi
+          while IFS= read -r f; do
+            zizmor_inputs+=("$f")
+          done < <(git ls-files | grep -E '(^|/)action\.ya?ml$' || true)
           printf 'zizmor input: %s\n' "${zizmor_inputs[@]}"
 
           # Run the full audit set. Five audits read a referenced repository:
@@ -318,7 +315,7 @@ jobs:
           open(sys.argv[1], "w").write(src.rstrip("\n") + "\n" + extra)
           PYEOF
             zcfg=(--config "$fallback")
-            zizmor --no-progress "${zcfg[@]}" "${zizmor_inputs[@]}"
+            zizmor --no-progress ${zcfg[@]+"${zcfg[@]}"} "${zizmor_inputs[@]}"
           else
             printf '%s\n' "$out"
             exit 1
@@ -326,5 +323,5 @@ jobs:
 
           if [ "$ZIZMOR_PEDANTIC" = "true" ]; then
             echo "--- pedantic pass (advisory only) ---"
-            zizmor --no-progress "${zcfg[@]}" --persona=pedantic "${zizmor_inputs[@]}" || true
+            zizmor --no-progress ${zcfg[@]+"${zcfg[@]}"} --persona=pedantic "${zizmor_inputs[@]}" || true
           fi

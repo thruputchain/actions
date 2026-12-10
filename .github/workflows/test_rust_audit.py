@@ -18,9 +18,9 @@ AUDIT = HERE / "rust-audit.yml"
 POLICY = HERE / "rust-dependency-policy.yml"
 ISSUE = HERE / "rust-advisory-issue.yml"
 
-# rust-dependency-policy inputs that rust-audit fixes or doesn't need: it
-# runs only `advisories`, so the cooldown tooling never installs.
-NOT_OFFERED = {"checks", "cooldown-check-version", "cooldown-check-sha256"}
+# rust-dependency-policy inputs that rust-audit fixes: it runs only
+# `advisories`.
+NOT_OFFERED = {"checks"}
 # rust-audit inputs that go to rust-advisory-issue rather than the scan.
 FOR_ISSUE = {"issue-title"}
 

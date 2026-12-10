@@ -43,11 +43,6 @@ on:
         type: string
         required: false
         default: ""
-      cargo-deny-version:
-        description: "As for rust-dependency-policy."
-        type: string
-        required: false
-        default: "0.20.2"
       toolchain:
         description: "As for rust-dependency-policy."
         type: string
@@ -97,7 +92,6 @@ jobs:
       runs-on: ${{ inputs.runs-on }}
       working-directory: ${{ inputs.working-directory }}
       manifest-paths: ${{ inputs.manifest-paths }}
-      cargo-deny-version: ${{ inputs.cargo-deny-version }}
       toolchain: ${{ inputs.toolchain }}
       submodules: ${{ inputs.submodules }}
       registry-name: ${{ inputs.registry-name }}

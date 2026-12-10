@@ -7,13 +7,20 @@ instead of running cargo-deny or cargo-cooldown-check.
 
 Run with Python + PyYAML and git:
     python3 .github/workflows/test_rust_dependency_policy.py
+
+Steps run under `bash` from PATH, or under $STEP_BASH if set. CI sets it to
+macOS's /bin/bash (3.2), since the check step also runs on developers' Macs.
+The install steps run only on Linux runners, so their tests run only on
+Linux.
 """
 
+import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -21,6 +28,10 @@ import yaml
 
 
 WORKFLOW = Path(__file__).with_name("rust-dependency-policy.yml")
+BASH = os.environ.get("STEP_BASH", "bash")
+LINUX_ONLY = unittest.skipUnless(
+    sys.platform.startswith("linux"), "install steps run only on Linux runners"
+)
 TOKEN = "dummy-token"
 OWNER = "thruputchain"
 WITH_TOKEN = f"https://x-access-token:{TOKEN}@github.com/{OWNER}/dep.git"
@@ -79,6 +90,7 @@ class GitTokenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         workflow = yaml.safe_load(WORKFLOW.read_text())
+        cls.workflow = workflow
         cls.steps = workflow["jobs"]["dependency-policy"]["steps"]
 
     def step(self, name):
@@ -136,7 +148,7 @@ class GitTokenTests(unittest.TestCase):
         )
         self.call_log = bin_dir / "calls.log"
         result = subprocess.run(
-            ["bash", "-c", step["run"]], env=env, cwd=root,
+            [BASH, "-c", step["run"]], env=env, cwd=root,
             capture_output=True, text=True, timeout=60,
         )
         return result, root
@@ -316,6 +328,24 @@ class GitTokenTests(unittest.TestCase):
         )
         self.assertEqual(self.step("Install cargo-deny")["if"], "inputs.checks != 'cooldown'")
 
+    def test_tool_versions_are_constants_not_inputs(self):
+        inputs = self.workflow[True]["workflow_call"]["inputs"]
+        self.assertEqual(
+            [name for name in inputs if name.endswith(("-version", "-sha256"))], []
+        )
+        env = self.workflow["env"]
+        for name in ("TOOL_CARGO_DENY_VERSION", "TOOL_COOLDOWN_CHECK_VERSION",
+                     "TOOL_COOLDOWN_CHECK_SHA256"):
+            with self.subTest(name=name):
+                self.assertRegex(env[name], r"^[0-9a-f.]+$")
+        self.assertEqual(
+            self.step("Install cargo-deny")["with"]["tool"],
+            "cargo-deny@${{ env.TOOL_CARGO_DENY_VERSION }}",
+        )
+        install = self.step("Install cargo-cooldown-check")["run"]
+        self.assertIn("v${TOOL_COOLDOWN_CHECK_VERSION}/", install)
+        self.assertIn("${TOOL_COOLDOWN_CHECK_SHA256}", install)
+
     def install_cooldown_check(self, tarball_sha256=None, arch="x86_64"):
         """Runs the install step against a local tarball served by a fake
         curl, and returns the process, the logged calls and HOME."""
@@ -329,16 +359,14 @@ class GitTokenTests(unittest.TestCase):
             ["tar", "-czf", str(tarball), "-C", str(payload), "cargo-cooldown-check"],
             check=True,
         )
-        digest = subprocess.run(
-            ["sha256sum", str(tarball)], capture_output=True, text=True, check=True,
-        ).stdout.split()[0]
+        digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
         home = work / "home"
         (home / ".cargo" / "bin").mkdir(parents=True)
         result, calls = self.run_with_fakes(
             "Install cargo-cooldown-check",
             {
-                "VERSION": "0.2.0",
-                "SHA256": tarball_sha256 or digest,
+                "TOOL_COOLDOWN_CHECK_VERSION": "0.2.0",
+                "TOOL_COOLDOWN_CHECK_SHA256": tarball_sha256 or digest,
                 "HOME": str(home),
             },
             {
@@ -350,6 +378,7 @@ class GitTokenTests(unittest.TestCase):
         )
         return result, calls, home
 
+    @LINUX_ONLY
     def test_cooldown_check_release_downloaded_verified_and_installed(self):
         result, calls, home = self.install_cooldown_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -362,12 +391,14 @@ class GitTokenTests(unittest.TestCase):
         self.assertTrue(os.access(installed, os.X_OK))
         self.assertEqual(calls[-1], "cargo cooldown-check --help")
 
+    @LINUX_ONLY
     def test_cooldown_check_with_the_wrong_digest_is_not_installed(self):
         result, calls, home = self.install_cooldown_check(tarball_sha256="0" * 64)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((home / ".cargo" / "bin" / "cargo-cooldown-check").exists())
         self.assertFalse(any(c.startswith("cargo ") for c in calls))
 
+    @LINUX_ONLY
     def test_cooldown_check_refuses_other_architectures(self):
         result, calls, _ = self.install_cooldown_check(arch="aarch64")
         self.assertEqual(result.returncode, 1)
@@ -389,7 +420,7 @@ class GitTokenTests(unittest.TestCase):
             )
             fake.chmod(0o755)
         result = subprocess.run(
-            ["bash", "-c", step["run"]],
+            [BASH, "-c", step["run"]],
             env={
                 **{k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")},
                 **env,
@@ -471,7 +502,7 @@ class GitTokenTests(unittest.TestCase):
         self.assertTrue(condition_holds(token["if"], app))
         self.assertFalse(condition_holds(token["if"], {}))
         result = subprocess.run(
-            ["bash", "-c", guard["run"]], capture_output=True, text=True, timeout=60,
+            [BASH, "-c", guard["run"]], capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("git-repositories is empty", result.stdout)
