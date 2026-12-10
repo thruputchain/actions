@@ -245,11 +245,40 @@ jobs:
     uses: thruputchain/actions/.github/workflows/rust-dependency-policy.yml@<commit-sha>
 ```
 
+### rust-audit
+
+A repository's whole scheduled advisory scan in one call: runs `rust-dependency-policy` with
+`checks: advisories` and, if that fails, `rust-advisory-issue`. It takes the scan's inputs and
+secrets (all but `checks` and the cooldown ones) and `issue-title`, and passes them on. Grant the
+calling job `issues: write`; only the issue-filing job inside uses it. `python3
+.github/workflows/test_rust_audit.py` checks offline that its inputs stay in step with the two
+workflows it calls.
+
+```yaml
+name: Rust dependency audit
+
+on:
+  schedule:
+    - cron: '0 8 * * *' # daily at 08:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    permissions:
+      contents: read
+      issues: write
+    uses: thruputchain/actions/.github/workflows/rust-audit.yml@<commit-sha>
+```
+
 ### rust-advisory-issue
 
-Files (or comments on) a tracking issue when a scheduled advisory scan fails. Pair it with
-`rust-dependency-policy` as a job that runs on its failure; the job needs `issues: write`. Pass the
-scan's `working-directory` too, if it has one, so the issue's reproduction command runs there.
+Files (or comments on) a tracking issue when a scheduled advisory scan fails. `rust-audit` pairs it
+with the scan for you; to do it by hand, call it as a job that runs on the scan's failure; the job
+needs `issues: write`. Pass the scan's `working-directory` too, if it has one, so the issue's
+reproduction command runs there.
 
 ```yaml
 jobs:

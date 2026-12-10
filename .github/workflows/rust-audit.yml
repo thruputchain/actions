@@ -1,0 +1,121 @@
+name: Rust dependency audit
+
+# Reusable: a repository's whole scheduled advisory scan, called as
+#   on:
+#     schedule:
+#       - cron: '0 8 * * *'
+#     workflow_dispatch: {}
+#   permissions:
+#     contents: read
+#   jobs:
+#     audit:
+#       permissions:
+#         contents: read
+#         issues: write
+#       uses: thruputchain/actions/.github/workflows/rust-audit.yml@<ref>
+#
+# Runs rust-dependency-policy's `advisories` check and, if it fails, files or
+# comments on a tracking issue with rust-advisory-issue. Each runs as its own
+# job, so only the second holds `issues: write`.
+#
+# Both are called by local path, which for a reusable workflow means the
+# same commit as the calling workflow: this one, in this repository. (The
+# self-repository `$/` form says so more plainly, but actionlint rejects it
+# for now; see .github/zizmor.yml.) The inputs are the scan's, passed straight
+# through; keep their names, types and defaults the same as
+# rust-dependency-policy's (the tests check this).
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: "Runner label for both jobs. Any Linux x86-64 runner."
+        type: string
+        required: false
+        default: ubuntu-latest
+      working-directory:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: "."
+      manifest-paths:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: ""
+      cargo-deny-version:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: "0.20.2"
+      toolchain:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: stable
+      submodules:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: ""
+      registry-name:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: ""
+      git-app-id:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: ""
+      git-repositories:
+        description: "As for rust-dependency-policy."
+        type: string
+        required: false
+        default: ""
+      issue-title:
+        description: "As for rust-advisory-issue."
+        type: string
+        required: false
+        default: "Dependency advisory scan failing on main"
+    secrets:
+      registry-token:
+        description: "As for rust-dependency-policy."
+        required: false
+      git-app-private-key:
+        description: "As for rust-dependency-policy."
+        required: false
+
+jobs:
+  scan:
+    name: Check dependency advisories
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-dependency-policy.yml
+    with:
+      checks: advisories
+      runs-on: ${{ inputs.runs-on }}
+      working-directory: ${{ inputs.working-directory }}
+      manifest-paths: ${{ inputs.manifest-paths }}
+      cargo-deny-version: ${{ inputs.cargo-deny-version }}
+      toolchain: ${{ inputs.toolchain }}
+      submodules: ${{ inputs.submodules }}
+      registry-name: ${{ inputs.registry-name }}
+      git-app-id: ${{ inputs.git-app-id }}
+      git-repositories: ${{ inputs.git-repositories }}
+    secrets:
+      registry-token: ${{ secrets.registry-token }}
+      git-app-private-key: ${{ secrets.git-app-private-key }}
+
+  notify:
+    name: Report advisory failure
+    needs: scan
+    if: failure()
+    permissions:
+      contents: read
+      issues: write # files or comments on the tracking issue
+    uses: ./.github/workflows/rust-advisory-issue.yml
+    with:
+      runs-on: ${{ inputs.runs-on }}
+      issue-title: ${{ inputs.issue-title }}
+      working-directory: ${{ inputs.working-directory }}

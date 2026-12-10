@@ -13,3 +13,4 @@ rules:
   self-repository:
     ignore:
       - ci.yml
+      - rust-audit.yml
