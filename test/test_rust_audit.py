@@ -4,7 +4,7 @@ default), each must be passed on, and every input of rust-dependency-policy
 must be offered unless it is listed below as deliberately left out.
 
 Run with Python + PyYAML:
-    python3 .github/workflows/test_rust_audit.py
+    python3 test/test_rust_audit.py
 """
 
 from pathlib import Path
@@ -13,10 +13,10 @@ import unittest
 import yaml
 
 
-HERE = Path(__file__).parent
-AUDIT = HERE / "rust-audit.yml"
-POLICY = HERE / "rust-dependency-policy.yml"
-ISSUE = HERE / "rust-advisory-issue.yml"
+WORKFLOWS = Path(__file__).parents[1] / ".github" / "workflows"
+AUDIT = WORKFLOWS / "rust-audit.yml"
+POLICY = WORKFLOWS / "rust-dependency-policy.yml"
+ISSUE = WORKFLOWS / "rust-advisory-issue.yml"
 
 # rust-dependency-policy inputs that rust-audit fixes: it runs only
 # `advisories`.

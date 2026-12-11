@@ -1,0 +1,55 @@
+name: Dependency policy check
+description: >-
+  Internal to rust-dependency-policy, which calls it as `$/checks/dependency-policy`.
+  Runs check.sh, which developers' tools also run locally; see its header for
+  the interface.
+
+inputs:
+  checks:
+    description: "As for rust-dependency-policy."
+    required: false
+    default: ""
+  working-directory:
+    description: "As for rust-dependency-policy."
+    required: false
+    default: "."
+  manifest-paths:
+    description: "As for rust-dependency-policy."
+    required: false
+    default: ""
+  toolchain:
+    description: "As for rust-dependency-policy."
+    required: false
+    default: stable
+  registry-name:
+    description: "As for rust-dependency-policy."
+    required: false
+    default: ""
+  registry-token:
+    description: "Token for registry-name."
+    required: false
+    default: ""
+  git-token:
+    description: "Token reading git-owner's private git dependencies."
+    required: false
+    default: ""
+  git-owner:
+    description: "Owner whose git dependencies git-token reads."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Check dependency policy
+      shell: bash
+      env:
+        CHECKS: ${{ inputs.checks }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        MANIFEST_PATHS: ${{ inputs.manifest-paths }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        REGISTRY_NAME: ${{ inputs.registry-name }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        GIT_TOKEN: ${{ inputs.git-token }}
+        GIT_OWNER: ${{ inputs.git-owner }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"

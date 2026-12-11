@@ -1,0 +1,30 @@
+name: zizmor check
+description: >-
+  Internal to workflow-lint, which calls it as `$/checks/zizmor`. Runs
+  check.sh, which developer tools also run locally; see its header for the
+  interface.
+
+inputs:
+  run-zizmor:
+    description: "As for workflow-lint."
+    required: false
+    default: "true"
+  pedantic:
+    description: "As for workflow-lint."
+    required: false
+    default: "true"
+  token:
+    description: "Token for zizmor's online audits."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Audit workflows with zizmor
+      shell: bash
+      env:
+        RUN_ZIZMOR: ${{ inputs.run-zizmor }}
+        PEDANTIC: ${{ inputs.pedantic }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"

@@ -1,15 +1,15 @@
-"""Offline tests for workflow-lint's check steps (`lint` and `zizmor`): which
-files each linter is given, and that both run with nothing to find. Steps run
-straight from the workflow, in a scratch git repository, with stand-ins for
-the linters that log their arguments.
+"""Offline tests for workflow-lint's checks, checks/lint/check.sh and
+checks/zizmor/check.sh: which files each linter is given, and that both run
+with nothing to find. They run in a scratch git repository, with stand-ins
+for the linters that log their arguments.
 
-These steps also run locally, on macOS too, so they must work under bash 3.2.
-Steps run under `bash` from PATH, or under $STEP_BASH if set; CI sets it to
-macOS's /bin/bash. The install step runs only on Linux runners and is not
+These checks also run locally, on macOS too, so they must work under bash
+3.2. They run under `bash` from PATH, or under $STEP_BASH if set; CI sets it
+to macOS's /bin/bash. The install step runs only on Linux runners and is not
 tested here.
 
 Run with Python + PyYAML and git:
-    python3 .github/workflows/test_workflow_lint.py
+    python3 test/test_workflow_lint.py
 """
 
 import os
@@ -21,7 +21,9 @@ import unittest
 import yaml
 
 
-WORKFLOW = Path(__file__).with_name("workflow-lint.yml")
+ROOT = Path(__file__).parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "workflow-lint.yml"
+CHECKS = ROOT / "checks"
 BASH = os.environ.get("STEP_BASH", "bash")
 LINTERS = ("python3", "pyflakes", "shellcheck", "actionlint", "zizmor")
 
@@ -33,14 +35,12 @@ class WorkflowLintStepTests(unittest.TestCase):
         cls.workflow = workflow
         cls.steps = workflow["jobs"]["workflow-lint"]["steps"]
 
-    def step(self, step_id):
-        return next(step for step in self.steps if step.get("id") == step_id)
-
-    def run_step(self, step_id, files, env):
-        """Runs a step in a scratch repository tracking `files`, with every
-        linter replaced by a stand-in. Returns the process and the logged
-        calls, one per line: the linter's name, then its arguments, each
-        in brackets so that spaces inside one stay visible."""
+    def run_step(self, check, files, env, zizmor_body=""):
+        """Runs checks/<check>/check.sh in a scratch repository tracking
+        `files`, with every linter replaced by a stand-in, zizmor's running
+        `zizmor_body` after it logs. Returns the process and the logged
+        calls, one per line: the linter's name, then its arguments, each in
+        brackets so that spaces inside one stay visible."""
         work = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(work)]))
         repo, bin_dir = work / "repo", work / "bin"
@@ -64,10 +64,11 @@ class WorkflowLintStepTests(unittest.TestCase):
                 f'printf %s {name} >> "{log}"\n'
                 f'for a in "$@"; do printf \' [%s]\' "$a" >> "{log}"; done\n'
                 f'echo >> "{log}"\n'
+                + (zizmor_body if name == "zizmor" else "")
             )
             fake.chmod(0o755)
         result = subprocess.run(
-            [BASH, "-c", self.step(step_id)["run"]],
+            [BASH, str(CHECKS / check / "check.sh")],
             cwd=repo,
             env={
                 **git_env,
@@ -125,7 +126,7 @@ class WorkflowLintStepTests(unittest.TestCase):
     # zizmor
 
     def zizmor_env(self, run="true", pedantic="false"):
-        return {"GH_TOKEN": "", "RUN_ZIZMOR": run, "ZIZMOR_PEDANTIC": pedantic}
+        return {"GH_TOKEN": "", "RUN_ZIZMOR": run, "PEDANTIC": pedantic}
 
     def test_zizmor_skipped_when_off(self):
         result, calls = self.run_step("zizmor", [], self.zizmor_env(run="false"))
@@ -152,6 +153,73 @@ class WorkflowLintStepTests(unittest.TestCase):
             "zizmor [--no-progress] [.github/workflows/]",
             "zizmor [--no-progress] [--persona=pedantic] [.github/workflows/]",
         ])
+
+    def test_zizmor_defaults_to_running_with_the_pedantic_pass(self):
+        result, calls = self.run_step("zizmor", [".github/workflows/ci.yml"], {})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("[--persona=pedantic]", calls[1])
+
+    def test_zizmor_runs_without_an_empty_token(self):
+        body = '[ "${GH_TOKEN+set}" = set ] && echo "token set" >&2 && exit 2\nexit 0\n'
+        result, _ = self.run_step(
+            "zizmor", [".github/workflows/ci.yml"], self.zizmor_env(), body,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_zizmor_without_access_reruns_without_the_online_audits(self):
+        # The first run dies for want of access; later runs succeed.
+        body = (
+            'n=$(grep -c ^zizmor "$(dirname "$0")/../calls.log")\n'
+            '[ "$n" -gt 1 ] && exit 0\n'
+            "echo \"error: 'impostor-commit' audit failed: no access\"\n"
+            "exit 1\n"
+        )
+        result, calls = self.run_step(
+            "zizmor", [".github/workflows/ci.yml", ".github/zizmor.yml"],
+            self.zizmor_env(), body,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning::zizmor could not read", result.stdout)
+        [helper] = self.calls_to(calls, "python3")
+        self.assertRegex(helper, r"^python3 \[-I\] \[[^]]+/fallback_config\.py\] \[")
+        zizmor = self.calls_to(calls, "zizmor")
+        self.assertEqual(len(zizmor), 2)
+        self.assertRegex(zizmor[1], r"^zizmor \[--no-progress\] \[--config\] \[[^]]+\]")
+
+    def test_zizmor_failure_for_another_reason_fails(self):
+        body = 'echo "some finding"\nexit 1\n'
+        result, calls = self.run_step(
+            "zizmor", [".github/workflows/ci.yml"], self.zizmor_env(), body,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("some finding", result.stdout)
+        self.assertEqual(len(calls), 1)
+
+    def test_fallback_config_disables_the_online_audits_and_keeps_the_rest(self):
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(work)]))
+        (work / ".github").mkdir()
+        (work / ".github" / "zizmor.yml").write_text(
+            "rules:\n"
+            "  impostor-commit:\n"
+            "    ignore:\n"
+            "      - ci.yml\n"
+            "  unpinned-uses:\n"
+            "    config:\n"
+            "      policies:\n"
+            "        '*': hash-pin\n"
+        )
+        out = work / "fallback.yml"
+        subprocess.run(
+            ["python3", "-I", str(CHECKS / "zizmor" / "fallback_config.py"), str(out)],
+            cwd=work, check=True,
+        )
+        rules = yaml.safe_load(out.read_text())["rules"]
+        self.assertEqual(rules["unpinned-uses"]["config"]["policies"], {"*": "hash-pin"})
+        for audit in ("impostor-commit", "stale-action-refs", "ref-version-mismatch",
+                      "ref-confusion", "known-vulnerable-actions"):
+            self.assertEqual(rules[audit], {"disable": True}, audit)
 
     # versions
 

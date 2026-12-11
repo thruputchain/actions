@@ -1,0 +1,12 @@
+# actionlint configuration. https://github.com/rhysd/actionlint/blob/main/docs/config.md
+
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      # actionlint 1.7.12 predates GitHub's self-repository syntax (`uses:
+      # $/checks/lint`) and rejects it as a malformed reference
+      # (rhysd/actionlint#732). These two patterns drop exactly those errors;
+      # actionlint does not check the inputs on such a step meanwhile, so the
+      # offline tests do. Remove them once a release accepts `$/`.
+      - 'reusable workflow call "\$/.+" at "uses" is not following the format'
+      - 'specifying action "\$/.+" in invalid format'
