@@ -53,11 +53,6 @@ on:
         type: string
         required: false
         default: ""
-      registry-name:
-        description: "As for rust-dependency-policy."
-        type: string
-        required: false
-        default: ""
       git-app-id:
         description: "As for rust-dependency-policy."
         type: string
@@ -74,9 +69,6 @@ on:
         required: false
         default: "Dependency advisory scan failing on main"
     secrets:
-      registry-token:
-        description: "As for rust-dependency-policy."
-        required: false
       git-app-private-key:
         description: "As for rust-dependency-policy."
         required: false
@@ -94,11 +86,9 @@ jobs:
       manifest-paths: ${{ inputs.manifest-paths }}
       toolchain: ${{ inputs.toolchain }}
       submodules: ${{ inputs.submodules }}
-      registry-name: ${{ inputs.registry-name }}
       git-app-id: ${{ inputs.git-app-id }}
       git-repositories: ${{ inputs.git-repositories }}
     secrets:
-      registry-token: ${{ secrets.registry-token }}
       git-app-private-key: ${{ secrets.git-app-private-key }}
 
   notify:

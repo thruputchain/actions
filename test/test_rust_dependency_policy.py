@@ -114,8 +114,6 @@ class GitTokenTests(unittest.TestCase):
             "CHECKS": checks,
             "WORKING_DIRECTORY": working_directory,
             "MANIFEST_PATHS": manifest_paths,
-            "REGISTRY_NAME": "",
-            "REGISTRY_TOKEN": "",
             "GIT_TOKEN": token,
             "GIT_OWNER": owner,
         }

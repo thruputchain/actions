@@ -71,13 +71,6 @@ on:
         type: string
         required: false
         default: ""
-      registry-name:
-        description: >-
-          Private cargo registry the graph resolves against, as named in
-          .cargo/config.toml.
-        type: string
-        required: false
-        default: ""
       git-app-id:
         description: >-
           Optional GitHub App ID for fetching private git dependencies under
@@ -97,9 +90,6 @@ on:
         required: false
         default: ""
     secrets:
-      registry-token:
-        description: "Token for registry-name. Required only if it is set."
-        required: false
       git-app-private-key:
         description: "Private key for the App identified by git-app-id."
         required: false
@@ -220,7 +210,5 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           manifest-paths: ${{ inputs.manifest-paths }}
           toolchain: ${{ inputs.toolchain }}
-          registry-name: ${{ inputs.registry-name }}
-          registry-token: ${{ secrets.registry-token }}
           git-token: ${{ steps.git-app-token.outputs.token }}
           git-owner: ${{ github.repository_owner }}

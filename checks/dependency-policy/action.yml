@@ -21,14 +21,6 @@ inputs:
     description: "As for rust-dependency-policy."
     required: false
     default: stable
-  registry-name:
-    description: "As for rust-dependency-policy."
-    required: false
-    default: ""
-  registry-token:
-    description: "Token for registry-name."
-    required: false
-    default: ""
   git-token:
     description: "Token reading git-owner's private git dependencies."
     required: false
@@ -48,8 +40,6 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         MANIFEST_PATHS: ${{ inputs.manifest-paths }}
         TOOLCHAIN: ${{ inputs.toolchain }}
-        REGISTRY_NAME: ${{ inputs.registry-name }}
-        REGISTRY_TOKEN: ${{ inputs.registry-token }}
         GIT_TOKEN: ${{ inputs.git-token }}
         GIT_OWNER: ${{ inputs.git-owner }}
       run: bash "$GITHUB_ACTION_PATH/check.sh"
