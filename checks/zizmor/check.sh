@@ -67,7 +67,7 @@ if out="$(zizmor --no-progress "${zizmor_inputs[@]}" 2>&1)"; then
   printf '%s\n' "$out"
 elif printf '%s' "$out" | grep -qE "'(impostor-commit|stale-action-refs|ref-version-mismatch|ref-confusion|known-vulnerable-actions)' audit failed" &&
      printf '%s' "$out" | grep -qE 'no access|403 Forbidden|401 Unauthorized|git-upload-pack'; then
-  echo "::warning::zizmor could not read a referenced private repository, so impostor-commit, stale-action-refs, ref-version-mismatch, ref-confusion and known-vulnerable-actions were skipped. Supply a lint-token with Contents: read on that repository to restore them."
+  echo "::warning::zizmor could not read a referenced private repository, so impostor-commit, stale-action-refs, ref-version-mismatch, ref-confusion and known-vulnerable-actions were skipped."
   fallback="$(mktemp)"
   python3 -I "$here/fallback_config.py" "$fallback"
   zcfg=(--config "$fallback")

@@ -14,30 +14,6 @@ name: Workflow lint
 on:
   workflow_call:
     inputs:
-      lint-app-id:
-        description: >-
-          Optional GitHub App ID. When set, zizmor's online audits run with an
-          installation token from this App (Contents: read on
-          lint-app-repositories), so they can read a private repository that
-          this caller's workflows reference.
-        type: string
-        required: false
-        default: ""
-      lint-app-owner:
-        description: >-
-          Owner of the repositories the App token covers. Defaults to the
-          calling repository's owner.
-        type: string
-        required: false
-        default: ""
-      lint-app-repositories:
-        description: >-
-          Comma- or newline-separated repositories (under lint-app-owner) the
-          App token can read: the private repositories referenced by the
-          caller's `uses:` lines.
-        type: string
-        required: false
-        default: "actions"
       runs-on:
         description: "Runner label. Must be Linux x86-64."
         type: string
@@ -69,16 +45,6 @@ on:
         type: boolean
         required: false
         default: false
-    secrets:
-      lint-app-private-key:
-        description: "Private key for the App identified by lint-app-id."
-        required: false
-      lint-token:
-        # See `run-zizmor` above for purpose
-        description: >-
-          Optional token for zizmor's online audits, used instead of
-          github.token.
-        required: false
 
 # Tool versions are constants, not inputs: every caller gets the versions of
 # the commit it pins, and moves to new ones by moving its pin. A dev tool reads
@@ -186,37 +152,24 @@ jobs:
           "$bin/actionlint" --version
           "$bin/zizmor" --version
 
-      - name: Generate private Actions audit token
-        if: inputs.lint-app-id != '' && inputs.run-zizmor
-        id: lint-app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ inputs.lint-app-id }}
-          private-key: ${{ secrets.lint-app-private-key }}
-          owner: ${{ inputs.lint-app-owner || github.repository_owner }}
-          repositories: ${{ inputs.lint-app-repositories }}
-          permission-contents: read
-
       # The checks themselves are scripts in $/checks/lint and
       # $/checks/zizmor, which developers' tools also run locally. Their
       # inputs here keep the workflow's input names: they are the interface.
       #
       # No token in this step: actionlint, pyflakes and shellcheck run code
       # and read files from the checkout, and must not be able to reach the
-      # audit token. zizmor, which needs it, runs in the next step.
+      # token. zizmor, which needs it, runs in the next step.
       - name: Lint
         id: lint
         uses: $/checks/lint
         with:
           shellcheck-scripts: ${{ inputs.shellcheck-scripts }}
 
-      # The App token reads only lint-app-repositories and is revoked by the
-      # token action after the job. Callers without an App keep
-      # github.token. Only this step holds it.
+      # Only this step holds the token, for zizmor's online audits.
       - name: Audit workflows with zizmor
         id: zizmor
         uses: $/checks/zizmor
         with:
           run-zizmor: ${{ inputs.run-zizmor }}
           pedantic: ${{ inputs.pedantic }}
-          token: ${{ secrets.lint-token || steps.lint-app-token.outputs.token || github.token }}
+          token: ${{ github.token }}

@@ -33,7 +33,7 @@ CHECKS = [
 # Action inputs that are not the workflow's caller inputs: tokens and context
 # the workflow supplies, which a local run leaves unset.
 NOT_CALLER_INPUTS = {
-    "dependency-policy": {"registry-token", "git-token", "git-owner"},
+    "dependency-policy": {"git-token", "git-owner"},
     "zizmor": {"token"},
 }
 # Variables named for the tool that reads them rather than by the convention.

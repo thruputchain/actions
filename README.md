@@ -219,13 +219,11 @@ lockfile is stale, or when the policy file is missing. Exceptions go in
 These checks don't build anything, and build jobs declare `needs:
 dependency-policy` to check dependencies before they do.
 
-Takes an optional private registry name and token, and an optional GitHub App
-for private git dependencies under the caller's owner: `git-app-id` and the
-`git-app-private-key` secret, with the repositories of the dependencies and of
-their submodules in `git-repositories`. The App's installation must cover those
-repositories; the token reads only them. `python3
-test/test_rust_dependency_policy.py` tests that input check and
-URL rewrite, the workspaces checked and the choice of checks offline.
+Takes an optional GitHub App for private git dependencies under the caller's owner: `git-app-id`
+and the `git-app-private-key` secret, with the repositories of the dependencies and of their
+submodules in `git-repositories`. The App's installation must cover those repositories; the token
+reads only them. `python3 test/test_rust_dependency_policy.py` tests that input check and URL
+rewrite, the workspaces checked and the choice of checks offline.
 
 The root workspace is always checked. To check other workspaces with their own lockfiles,
 list their manifests in `manifest-paths`; the root `deny.toml` applies to each:

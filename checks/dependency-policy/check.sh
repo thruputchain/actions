@@ -13,7 +13,6 @@
 #   WORKING_DIRECTORY  the main workspace and its deny.toml (default .)
 #   MANIFEST_PATHS     more workspaces, relative to WORKING_DIRECTORY
 #   TOOLCHAIN          RUSTUP_TOOLCHAIN for cargo (default stable)
-#   REGISTRY_NAME      a private registry, with REGISTRY_TOKEN
 #   GIT_TOKEN          read access to GIT_OWNER's private git dependencies
 #
 # It needs cargo-deny, and for the cooldown check cargo-cooldown-check, on
@@ -29,8 +28,6 @@ set -euo pipefail
 CHECKS="${CHECKS:-}"
 WORKING_DIRECTORY="${WORKING_DIRECTORY:-.}"
 MANIFEST_PATHS="${MANIFEST_PATHS:-}"
-REGISTRY_NAME="${REGISTRY_NAME:-}"
-REGISTRY_TOKEN="${REGISTRY_TOKEN:-}"
 GIT_TOKEN="${GIT_TOKEN:-}"
 GIT_OWNER="${GIT_OWNER:-}"
 export RUSTUP_TOOLCHAIN="${TOOLCHAIN:-stable}"
@@ -40,29 +37,14 @@ if [ -n "$GIT_TOKEN" ] && [ -z "$GIT_OWNER" ]; then
   exit 1
 fi
 
-# Exported inside this script rather than written to GITHUB_ENV, so
-# the credential does not outlive the command that needs it. cargo
-# reads CARGO_REGISTRIES_<NAME>_TOKEN, upper-cased, hyphens to
-# underscores.
-if [ -n "$REGISTRY_NAME" ]; then
-  if [ -z "$REGISTRY_TOKEN" ]; then
-    echo "::error::registry-name is set but the registry-token secret is empty"
-    exit 1
-  fi
-  suffix="$(printf '%s' "$REGISTRY_NAME" | tr '[:lower:]-' '[:upper:]_')"
-  export "CARGO_REGISTRIES_${suffix}_TOKEN=$REGISTRY_TOKEN"
-  export CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS="cargo:token"
-fi
-
-# Git dependencies and their submodules under the caller's owner
-# are fetched over HTTPS with the App token, whether they are named
-# by ssh://, scp-style (a submodule's git@github.com:) or https://
-# URL; other URLs, such as the advisory database's, are left
-# alone. Like the registry token, the rewrite lives only in this
-# script's environment. The git CLI reads GIT_CONFIG_*; cargo's
-# built-in git transport does not, hence git-fetch-with-cli.
-# Cargo.lock keeps the manifest's URLs, so deny.toml's allow-git
-# still matches them.
+# Git dependencies and their submodules under the caller's owner are
+# fetched over HTTPS with the App token, whether they are named by ssh://,
+# scp-style (a submodule's git@github.com:) or https:// URL; other URLs,
+# such as the advisory database's, are left alone. The rewrite lives only in
+# this script's environment, so the credential does not outlive the command
+# that needs it. The git CLI reads GIT_CONFIG_*; cargo's built-in git
+# transport does not, hence git-fetch-with-cli. Cargo.lock keeps the
+# manifest's URLs, so deny.toml's allow-git still matches them.
 if [ -n "$GIT_TOKEN" ]; then
   export CARGO_NET_GIT_FETCH_WITH_CLI=true
   rewrite="url.https://x-access-token:${GIT_TOKEN}@github.com/${GIT_OWNER}/.insteadOf"
