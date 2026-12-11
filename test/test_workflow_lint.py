@@ -125,14 +125,8 @@ class WorkflowLintStepTests(unittest.TestCase):
 
     # zizmor
 
-    def zizmor_env(self, run="true", pedantic="false"):
-        return {"GH_TOKEN": "", "RUN_ZIZMOR": run, "PEDANTIC": pedantic}
-
-    def test_zizmor_skipped_when_off(self):
-        result, calls = self.run_step("zizmor", [], self.zizmor_env(run="false"))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("zizmor skipped", result.stdout)
-        self.assertEqual(calls, [])
+    def zizmor_env(self, pedantic="false"):
+        return {"GH_TOKEN": "", "PEDANTIC": pedantic}
 
     def test_zizmor_audits_workflows_and_every_action_definition(self):
         files = [".github/workflows/ci.yml", "action.yml", "a/action.yaml",
@@ -144,7 +138,7 @@ class WorkflowLintStepTests(unittest.TestCase):
             " [.github/actions/b c/action.yml] [a/action.yaml] [action.yml]",
         ])
 
-    def test_zizmor_pedantic_pass_without_a_fallback_config(self):
+    def test_zizmor_pedantic_pass(self):
         result, calls = self.run_step(
             "zizmor", [".github/workflows/ci.yml"], self.zizmor_env(pedantic="true"),
         )
@@ -167,27 +161,7 @@ class WorkflowLintStepTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_zizmor_without_access_reruns_without_the_online_audits(self):
-        # The first run dies for want of access; later runs succeed.
-        body = (
-            'n=$(grep -c ^zizmor "$(dirname "$0")/../calls.log")\n'
-            '[ "$n" -gt 1 ] && exit 0\n'
-            "echo \"error: 'impostor-commit' audit failed: no access\"\n"
-            "exit 1\n"
-        )
-        result, calls = self.run_step(
-            "zizmor", [".github/workflows/ci.yml", ".github/zizmor.yml"],
-            self.zizmor_env(), body,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("::warning::zizmor could not read", result.stdout)
-        [helper] = self.calls_to(calls, "python3")
-        self.assertRegex(helper, r"^python3 \[-I\] \[[^]]+/fallback_config\.py\] \[")
-        zizmor = self.calls_to(calls, "zizmor")
-        self.assertEqual(len(zizmor), 2)
-        self.assertRegex(zizmor[1], r"^zizmor \[--no-progress\] \[--config\] \[[^]]+\]")
-
-    def test_zizmor_failure_for_another_reason_fails(self):
+    def test_zizmor_failure_fails(self):
         body = 'echo "some finding"\nexit 1\n'
         result, calls = self.run_step(
             "zizmor", [".github/workflows/ci.yml"], self.zizmor_env(), body,
@@ -195,31 +169,6 @@ class WorkflowLintStepTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("some finding", result.stdout)
         self.assertEqual(len(calls), 1)
-
-    def test_fallback_config_disables_the_online_audits_and_keeps_the_rest(self):
-        work = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(work)]))
-        (work / ".github").mkdir()
-        (work / ".github" / "zizmor.yml").write_text(
-            "rules:\n"
-            "  impostor-commit:\n"
-            "    ignore:\n"
-            "      - ci.yml\n"
-            "  unpinned-uses:\n"
-            "    config:\n"
-            "      policies:\n"
-            "        '*': hash-pin\n"
-        )
-        out = work / "fallback.yml"
-        subprocess.run(
-            ["python3", "-I", str(CHECKS / "zizmor" / "fallback_config.py"), str(out)],
-            cwd=work, check=True,
-        )
-        rules = yaml.safe_load(out.read_text())["rules"]
-        self.assertEqual(rules["unpinned-uses"]["config"]["policies"], {"*": "hash-pin"})
-        for audit in ("impostor-commit", "stale-action-refs", "ref-version-mismatch",
-                      "ref-confusion", "known-vulnerable-actions"):
-            self.assertEqual(rules[audit], {"disable": True}, audit)
 
     # versions
 

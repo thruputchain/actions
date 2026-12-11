@@ -27,16 +27,6 @@ on:
         type: boolean
         required: false
         default: true
-      run-zizmor:
-        description: >-
-          Run zizmor. Off for any repo that references a *private*
-          repository cross-repo (uses: org/repo/...): zizmor's
-          impostor-commit and ref-confusion audits read that repository's
-          refs over the git protocol, and a consumer's github.token cannot,
-          so the run aborts with 403 rather than reporting findings.
-        type: boolean
-        required: false
-        default: true
       shellcheck-scripts:
         description: >-
           Also shellcheck tracked *.sh files. Off by default: actionlint
@@ -170,6 +160,5 @@ jobs:
         id: zizmor
         uses: $/checks/zizmor
         with:
-          run-zizmor: ${{ inputs.run-zizmor }}
           pedantic: ${{ inputs.pedantic }}
           token: ${{ github.token }}
