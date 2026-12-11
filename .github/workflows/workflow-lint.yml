@@ -197,131 +197,26 @@ jobs:
           repositories: ${{ inputs.lint-app-repositories }}
           permission-contents: read
 
+      # The checks themselves are scripts in $/checks/lint and
+      # $/checks/zizmor, which developers' tools also run locally. Their
+      # inputs here keep the workflow's input names: they are the interface.
+      #
       # No token in this step: actionlint, pyflakes and shellcheck run code
       # and read files from the checkout, and must not be able to reach the
       # audit token. zizmor, which needs it, runs in the next step.
-      #
-      # This step and the next also run locally by a dev tool, on macOS too, so
-      # they keep to bash 3.2 and POSIX tools: no mapfile. Bash before 4.4
-      # calls an empty array unbound under set -u, so arrays that may be
-      # empty are expanded as ${a[@]+"${a[@]}"} and tested with
-      # [ -n "${a[*]+set}" ], never with "${a[@]}" or ${#a[@]}.
       - name: Lint
         id: lint
-        env:
-          SHELLCHECK_SCRIPTS: ${{ inputs.shellcheck-scripts }}
-        run: |
-          set -euo pipefail
+        uses: $/checks/lint
+        with:
+          shellcheck-scripts: ${{ inputs.shellcheck-scripts }}
 
-          # pyflakes only reaches steps declaring `shell: python`, so helper
-          # scripts invoked from a bash run: block are invisible to
-          # actionlint. Lint them directly, in module form so no console
-          # script need exist. -I keeps the checkout (the working directory)
-          # off sys.path, so a module planted there cannot be imported.
-          py_files=()
-          while IFS= read -r f; do py_files+=("$f"); done < <(git ls-files '*.py')
-          if [ -n "${py_files[*]+set}" ]; then
-            printf 'pyflakes: %s\n' "${py_files[@]}"
-            python3 -I -m pyflakes "${py_files[@]}"
-          else
-            echo "pyflakes: no python files"
-          fi
-
-          if [ "$SHELLCHECK_SCRIPTS" = "true" ]; then
-            sh_files=()
-            while IFS= read -r f; do sh_files+=("$f"); done < <(git ls-files '*.sh')
-            if [ -n "${sh_files[*]+set}" ]; then
-              printf 'shellcheck: %s\n' "${sh_files[@]}"
-              shellcheck -x --severity=warning "${sh_files[@]}"
-            fi
-          fi
-
-          # No `|| true`: if this does not resolve the assignment fails under
-          # `set -e`. An empty -pyflakes would disable Python analysis
-          # silently.
-          pyflakes_bin="$(command -v pyflakes)"
-          actionlint -color -pyflakes "$pyflakes_bin"
-
+      # The App token reads only lint-app-repositories and is revoked by the
+      # token action after the job. Callers without an App keep
+      # github.token. Only this step holds it.
       - name: Audit workflows with zizmor
         id: zizmor
-        env:
-          # The App token reads only lint-app-repositories and is revoked by
-          # the token action after the job. Callers without an App keep
-          # github.token. Only this step holds it.
-          GH_TOKEN: ${{ secrets.lint-token || steps.lint-app-token.outputs.token || github.token }}
-          ZIZMOR_PEDANTIC: ${{ inputs.pedantic }}
-          RUN_ZIZMOR: ${{ inputs.run-zizmor }}
-        run: |
-          set -euo pipefail
-
-          if [ "$RUN_ZIZMOR" != "true" ]; then
-            echo "::notice::zizmor skipped (run-zizmor=false); run it locally before merging workflow changes"
-            exit 0
-          fi
-
-          # zizmor gets explicit paths, not a directory to walk: a walk
-          # honours .gitignore and, unlike git, does not exempt tracked
-          # files -- and a repo that ignores a bare `actions/` (which
-          # matches `.github/actions/` at any depth) would hide its local
-          # action definitions. Discovery is git
-          # ls-files so definitions are found wherever they live, in either
-          # spelling.
-          zizmor_inputs=(.github/workflows/)
-          while IFS= read -r f; do
-            zizmor_inputs+=("$f")
-          done < <(git ls-files | grep -E '(^|/)action\.ya?ml$' || true)
-          printf 'zizmor input: %s\n' "${zizmor_inputs[@]}"
-
-          # Run the full audit set. Five audits read a referenced repository:
-          # impostor-commit, stale-action-refs and ref-version-mismatch for hash
-          # pins, ref-confusion for tag pins, and known-vulnerable-actions,
-          # which lists the repository's tags. If that repository is private
-          # and this token cannot read it, they abort the whole run with 403
-          # instead of reporting findings.
-          #
-          # Fall back to running without those five, loudly, so a missing,
-          # expired or revoked token costs coverage rather than breaking CI.
-          # The match needs both halves: the run must have died in one of the
-          # five audits we are prepared to drop, AND for want of access. A
-          # real finding or any other error still fails the job. Note the
-          # terminal message varies with the token -- a PAT that cannot see
-          # the repo surfaces the raw 403 on git-upload-pack, while
-          # github.token gets zizmor's own "no access" wording -- so match
-          # several. If zizmor changes all of them the match stops working
-          # and CI fails, which is the safe direction.
-          zcfg=()
-          if out="$(zizmor --no-progress "${zizmor_inputs[@]}" 2>&1)"; then
-            printf '%s\n' "$out"
-          elif printf '%s' "$out" | grep -qE "'(impostor-commit|stale-action-refs|ref-version-mismatch|ref-confusion|known-vulnerable-actions)' audit failed" &&
-               printf '%s' "$out" | grep -qE 'no access|403 Forbidden|401 Unauthorized|git-upload-pack'; then
-            echo "::warning::zizmor could not read a referenced private repository, so impostor-commit, stale-action-refs, ref-version-mismatch, ref-confusion and known-vulnerable-actions were skipped. Supply a lint-token with Contents: read on that repository to restore them."
-            fallback="$(mktemp)"
-            python3 -I - "$fallback" <<'PYEOF'
-          import os, re, sys
-
-          SKIP = ("impostor-commit", "stale-action-refs", "ref-version-mismatch",
-                  "ref-confusion", "known-vulnerable-actions")
-          path = ".github/zizmor.yml"
-          src = open(path).read() if os.path.exists(path) else ""
-
-          # Drop any existing entry for these audits, whatever it says.
-          for a in SKIP:
-              src = re.sub(r"^  {}:\n(?:    .*\n|\n(?=    ))*".format(re.escape(a)),
-                           "", src, flags=re.M)
-
-          if "rules:" not in src:
-              src = (src.rstrip("\n") + "\n\nrules:\n") if src.strip() else "rules:\n"
-          extra = "".join("  {}:\n    disable: true\n".format(a) for a in SKIP)
-          open(sys.argv[1], "w").write(src.rstrip("\n") + "\n" + extra)
-          PYEOF
-            zcfg=(--config "$fallback")
-            zizmor --no-progress ${zcfg[@]+"${zcfg[@]}"} "${zizmor_inputs[@]}"
-          else
-            printf '%s\n' "$out"
-            exit 1
-          fi
-
-          if [ "$ZIZMOR_PEDANTIC" = "true" ]; then
-            echo "--- pedantic pass (advisory only) ---"
-            zizmor --no-progress ${zcfg[@]+"${zcfg[@]}"} --persona=pedantic "${zizmor_inputs[@]}" || true
-          fi
+        uses: $/checks/zizmor
+        with:
+          run-zizmor: ${{ inputs.run-zizmor }}
+          pedantic: ${{ inputs.pedantic }}
+          token: ${{ secrets.lint-token || steps.lint-app-token.outputs.token || github.token }}

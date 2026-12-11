@@ -1,15 +1,16 @@
 """Offline tests for rust-dependency-policy: the git dependency token's input
 guard and URL rewrite, the workspaces checked, and the choice between
-cargo-deny's checks and the cooldown check. Steps run straight from the
+cargo-deny's checks and the cooldown check. The check runs as
+checks/dependency-policy/check.sh, the other steps straight from the
 workflow the way cargo-publish/test_action_steps.py runs its steps. A
 stand-in for cargo reports what it was asked, and how git expands each URL,
 instead of running cargo-deny or cargo-cooldown-check.
 
 Run with Python + PyYAML and git:
-    python3 .github/workflows/test_rust_dependency_policy.py
+    python3 test/test_rust_dependency_policy.py
 
-Steps run under `bash` from PATH, or under $STEP_BASH if set. CI sets it to
-macOS's /bin/bash (3.2), since the check step also runs on developers' Macs.
+Scripts run under `bash` from PATH, or under $STEP_BASH if set. CI sets it to
+macOS's /bin/bash (3.2), since the check also runs on developers' Macs.
 The install steps run only on Linux runners, so their tests run only on
 Linux.
 """
@@ -27,7 +28,9 @@ import unittest
 import yaml
 
 
-WORKFLOW = Path(__file__).with_name("rust-dependency-policy.yml")
+ROOT = Path(__file__).parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "rust-dependency-policy.yml"
+SCRIPT = ROOT / "checks" / "dependency-policy" / "check.sh"
 BASH = os.environ.get("STEP_BASH", "bash")
 LINUX_ONLY = unittest.skipUnless(
     sys.platform.startswith("linux"), "install steps run only on Linux runners"
@@ -65,6 +68,7 @@ echo "manifest=$3"
 shift 8
 echo "deny-checks=$*" >> "$CALL_LOG"
 echo "cwd=$(pwd -P)"
+echo "toolchain=${RUSTUP_TOOLCHAIN:-}"
 echo "fetch-with-cli=${CARGO_NET_GIT_FETCH_WITH_CLI:-}"
 for url in $URLS; do
   echo "$url $(git ls-remote --get-url "$url")"
@@ -98,21 +102,22 @@ class GitTokenTests(unittest.TestCase):
 
     def run_step(self, token, manifest_paths="", working_directory=".",
                  cargo_status=0, checks="", cooldown_policy=True,
-                 metadata_status=0, cooldown_status=0):
-        """Runs the check step with the fake cargo from a scratch repository
-        root holding working_directory, and returns the finished process and
-        that root. Unless cooldown_policy is false, each workspace has a
-        .cargo/cooldown.toml."""
-        step = self.step("Check dependency policy")
-        bindings = {
-            "${{ inputs.toolchain }}": "stable",
-            "${{ inputs.checks }}": checks,
-            "${{ inputs.working-directory }}": working_directory,
-            "${{ inputs.manifest-paths }}": manifest_paths,
-            "${{ inputs.registry-name }}": "",
-            "${{ secrets.registry-token }}": "",
-            "${{ steps.git-app-token.outputs.token }}": token,
-            "${{ github.repository_owner }}": OWNER,
+                 metadata_status=0, cooldown_status=0, toolchain="stable",
+                 owner=OWNER):
+        """Runs the check script with the fake cargo from a scratch
+        repository root holding working_directory, and returns the finished
+        process and that root. Unless cooldown_policy is false, each
+        workspace has a .cargo/cooldown.toml. A variable given as None is
+        left unset."""
+        variables = {
+            "TOOLCHAIN": toolchain,
+            "CHECKS": checks,
+            "WORKING_DIRECTORY": working_directory,
+            "MANIFEST_PATHS": manifest_paths,
+            "REGISTRY_NAME": "",
+            "REGISTRY_TOKEN": "",
+            "GIT_TOKEN": token,
+            "GIT_OWNER": owner,
         }
         bin_dir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(bin_dir)]))
@@ -121,22 +126,23 @@ class GitTokenTests(unittest.TestCase):
         ws = root / (working_directory or ".")
         ws.mkdir(parents=True, exist_ok=True)
         if cooldown_policy:
-            for manifest in ["Cargo.toml", *manifest_paths.split()]:
+            for manifest in ["Cargo.toml", *(manifest_paths or "").split()]:
                 policy = (ws / manifest).parent / ".cargo"
                 policy.mkdir(parents=True, exist_ok=True)
                 (policy / "cooldown.toml").write_text("cooldown_minutes = 11520\n")
         cargo = bin_dir / "cargo"
         cargo.write_text(FAKE_CARGO)
         cargo.chmod(0o755)
-        # The step sets these itself; one inherited from the shell running
-        # the tests would read as the step's.
+        # The script sets these itself; one inherited from the shell running
+        # the tests would read as the script's.
         env = {
             key: value for key, value in os.environ.items()
             if not key.startswith("GIT_CONFIG")
-            and key != "CARGO_NET_GIT_FETCH_WITH_CLI"
+            and key not in ("CARGO_NET_GIT_FETCH_WITH_CLI", "RUSTUP_TOOLCHAIN")
+            and key not in variables
         }
         env.update(
-            {var: bindings[expression] for var, expression in step["env"].items()},
+            {key: value for key, value in variables.items() if value is not None},
             PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
@@ -148,7 +154,7 @@ class GitTokenTests(unittest.TestCase):
         )
         self.call_log = bin_dir / "calls.log"
         result = subprocess.run(
-            [BASH, "-c", step["run"]], env=env, cwd=root,
+            [BASH, str(SCRIPT)], env=env, cwd=root,
             capture_output=True, text=True, timeout=60,
         )
         return result, root
@@ -230,6 +236,33 @@ class GitTokenTests(unittest.TestCase):
             [l for l in self.calls(result) if l.startswith("cooldown:")],
             [f"cooldown:{root / 'ws' / 'rust'}", f"cooldown:{root / 'ws' / 'tool'}"],
         )
+
+    def test_unset_variables_take_the_defaults(self):
+        result, root = self.run_step(
+            None, manifest_paths=None, working_directory=None, checks=None,
+            toolchain=None, owner=None,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn(f"cwd={root}", lines)
+        self.assertIn("manifest=Cargo.toml", lines)
+        self.assertIn("toolchain=stable", lines)
+        self.assertIn("fetch-with-cli=", lines)
+        self.assertEqual(
+            self.calls(result),
+            ["deny-checks=", f"metadata:{root}", f"cooldown:{root}"],
+        )
+
+    def test_toolchain_is_passed_to_cargo(self):
+        result, _ = self.run_step("", toolchain="nightly-2026-05-01")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("toolchain=nightly-2026-05-01", result.stdout.splitlines())
+
+    def test_token_without_owner_is_refused(self):
+        result, _ = self.run_step(TOKEN, owner="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("GIT_TOKEN is set but GIT_OWNER is empty", result.stdout)
+        self.assertEqual(self.calls(result), [])
 
     def test_failure_names_the_manifest_from_the_root(self):
         for working_directory, annotated in (

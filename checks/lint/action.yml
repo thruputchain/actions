@@ -1,0 +1,19 @@
+name: Lint check
+description: >-
+  Internal to workflow-lint, which calls it as `$/checks/lint`. Runs check.sh,
+  which developer tools also run locally; see its header for the interface.
+
+inputs:
+  shellcheck-scripts:
+    description: "As for workflow-lint."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Lint
+      shell: bash
+      env:
+        SHELLCHECK_SCRIPTS: ${{ inputs.shellcheck-scripts }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"

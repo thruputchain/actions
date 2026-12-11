@@ -19,11 +19,20 @@ pinned by version, and by checksum where downloaded, in each workflow's top-leve
 (`TOOL_*`). They are constants rather than inputs: a caller gets the versions of the commit it pins
 and moves to new ones by moving its pin. Dependabot can't bump them; they need a manual bump.
 
-The reusable workflows' check steps (`id: check` in `rust-dependency-policy`, `lint` and `zizmor`
-in `workflow-lint`) also run outside CI: a dev tool runs them locally, at the commit a repository
-pins, with the inputs it passes. So their step ids and environment variables are an interface,
-and they must run under macOS's bash 3.2 and BSD tools. The step tests run there in CI. Install
-steps run only on Linux runners and are exempt.
+The reusable workflows' checks are scripts, `checks/<name>/check.sh`: `dependency-policy` for
+`rust-dependency-policy`, and `lint` and `zizmor` for `workflow-lint`. Each workflow calls its
+checks through the composite action beside the script, as `uses: $/checks/<name>` (GitHub's
+self-repository syntax: this repository at the commit running). The scripts also run outside CI: a
+dev tool runs them locally, at the commit a repository pins, with the inputs it passes. So they are
+an interface. Each caller input reaches its script as the upper-cased variable of the same name
+(`manifest-paths` → `MANIFEST_PATHS`), each script lists its variables in its header, and an unset
+one takes the workflow's default; `test/test_check_interface.py` holds the workflows to this. The
+scripts must run under macOS's bash 3.2 and BSD tools, and their tests run there in CI. Install
+steps stay in the workflows, run only on Linux runners and are exempt.
+
+actionlint 1.7.12 rejects `$/` ([rhysd/actionlint#732](https://github.com/rhysd/actionlint/issues/732)),
+so `.github/actionlint.yaml` ignores exactly those errors. Callers are unaffected: they name this
+repository in full.
 
 ## Available Actions
 
@@ -181,7 +190,7 @@ Called as a job with `uses:` (not as a step). Each file's header comment shows t
 
 Runs actionlint (with shellcheck and pyflakes), then zizmor, over the caller's workflows and
 action definitions. Optionally shellchecks tracked `*.sh` files and runs an advisory zizmor
-pedantic pass. Requires a Linux x86-64 runner. `python3 .github/workflows/test_workflow_lint.py`
+pedantic pass. Requires a Linux x86-64 runner. `python3 test/test_workflow_lint.py`
 tests its check steps offline.
 
 ```yaml
@@ -215,7 +224,7 @@ for private git dependencies under the caller's owner: `git-app-id` and the
 `git-app-private-key` secret, with the repositories of the dependencies and of
 their submodules in `git-repositories`. The App's installation must cover those
 repositories; the token reads only them. `python3
-.github/workflows/test_rust_dependency_policy.py` tests that input check and
+test/test_rust_dependency_policy.py` tests that input check and
 URL rewrite, the workspaces checked and the choice of checks offline.
 
 The root workspace is always checked. To check other workspaces with their own lockfiles,
@@ -261,7 +270,7 @@ A repository's whole scheduled advisory scan in one call: runs `rust-dependency-
 `checks: advisories` and, if that fails, `rust-advisory-issue`. It takes the scan's inputs and
 secrets (all but `checks` and the cooldown ones) and `issue-title`, and passes them on. Grant the
 calling job `issues: write`; only the issue-filing job inside uses it. `python3
-.github/workflows/test_rust_audit.py` checks offline that its inputs stay in step with the two
+test/test_rust_audit.py` checks offline that its inputs stay in step with the two
 workflows it calls.
 
 ```yaml

@@ -54,17 +54,20 @@ jobs:
         run: bash cargo-release-tag/test_registry_index.sh
       - name: Test the dependency policy's git token offline
         run: |
-          "$RUNNER_TEMP/registry-tests-env/bin/python" .github/workflows/test_rust_dependency_policy.py
+          "$RUNNER_TEMP/registry-tests-env/bin/python" test/test_rust_dependency_policy.py
       - name: Test that rust-audit passes its inputs through
         run: |
-          "$RUNNER_TEMP/registry-tests-env/bin/python" .github/workflows/test_rust_audit.py
+          "$RUNNER_TEMP/registry-tests-env/bin/python" test/test_rust_audit.py
       - name: Test workflow-lint's check steps offline
         run: |
-          "$RUNNER_TEMP/registry-tests-env/bin/python" .github/workflows/test_workflow_lint.py
+          "$RUNNER_TEMP/registry-tests-env/bin/python" test/test_workflow_lint.py
+      - name: Test the interface between workflows and check scripts
+        run: |
+          "$RUNNER_TEMP/registry-tests-env/bin/python" test/test_check_interface.py
 
-  # The shared workflows' check steps also run on developers' machines
-  # (habitrail runs them locally), including Macs, whose /bin/bash is 3.2.
-  # Run their tests under it. The install-step tests skip themselves here:
+  # The shared workflows' check scripts (checks/*/check.sh) also run on
+  # developers' machines (habitrail runs them locally), including Macs, whose
+  # /bin/bash is 3.2. Run their tests under it. The install-step tests skip themselves here:
   # those steps run only on Linux runners.
   check-steps-macos:
     name: Check steps under macOS bash 3.2
@@ -88,8 +91,8 @@ jobs:
           /bin/bash --version | head -1
           /bin/bash -c '[ "${BASH_VERSINFO[0]}" -eq 3 ]' \
             || { echo "::error::expected macOS's bash 3.2 at /bin/bash"; exit 1; }
-          "$RUNNER_TEMP/step-tests-env/bin/python" .github/workflows/test_rust_dependency_policy.py
-          "$RUNNER_TEMP/step-tests-env/bin/python" .github/workflows/test_workflow_lint.py
+          "$RUNNER_TEMP/step-tests-env/bin/python" test/test_rust_dependency_policy.py
+          "$RUNNER_TEMP/step-tests-env/bin/python" test/test_workflow_lint.py
 
   crates-io-publish:
     name: crates-io-publish against a mock crates.io
