@@ -14,6 +14,7 @@ Run with Python + PyYAML and git:
 
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -189,17 +190,19 @@ class WorkflowLintStepTests(unittest.TestCase):
 
     def test_downloads_retry_transient_failures(self):
         # GitHub's release downloads sometimes stall and then answer 504;
-        # without a retry, one such answer fails the caller's CI.
+        # without a retry, one such answer fails the caller's CI. A value of
+        # 0 turns each of these options off.
         install = next(s for s in self.steps if s["name"] == "Install linters")["run"]
         curls = [
-            line.strip() for line in install.replace("\\\n", " ").splitlines()
+            shlex.split(line) for line in install.replace("\\\n", " ").splitlines()
             if line.strip().startswith("curl ")
         ]
         self.assertEqual(len(curls), 2)
-        for curl in curls:
+        for args in curls:
             for flag in ("--retry", "--connect-timeout", "--max-time"):
-                with self.subTest(curl=curl, flag=flag):
-                    self.assertIn(f" {flag} ", curl)
+                with self.subTest(url=args[-1], flag=flag):
+                    self.assertIn(flag, args)
+                    self.assertGreater(int(args[args.index(flag) + 1]), 0)
 
 
 if __name__ == "__main__":

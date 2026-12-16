@@ -428,13 +428,15 @@ class GitTokenTests(unittest.TestCase):
     @LINUX_ONLY
     def test_cooldown_check_download_retries_transient_failures(self):
         # GitHub's release downloads sometimes stall and then answer 504;
-        # without a retry, one such answer fails the caller's CI.
+        # without a retry, one such answer fails the caller's CI. A value of
+        # 0 turns each of these options off.
         result, calls, _ = self.install_cooldown_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         curl = next(c for c in calls if c.startswith("curl ")).split()
         for flag in ("--retry", "--connect-timeout", "--max-time"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, curl)
+                self.assertGreater(int(curl[curl.index(flag) + 1]), 0)
 
     @LINUX_ONLY
     def test_cooldown_check_with_the_wrong_digest_is_not_installed(self):
