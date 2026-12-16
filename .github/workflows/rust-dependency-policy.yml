@@ -171,7 +171,11 @@ jobs:
           esac
           tmp="$(mktemp -d)"
           trap 'rm -rf -- "$tmp"' EXIT
-          curl -fsSL -o "$tmp/cargo-cooldown-check.tar.gz" \
+          # GitHub's release downloads sometimes stall and then answer 504.
+          # --max-time cuts a stall short, and --retry retries it and any
+          # 5xx (with backoff) rather than fail the job on one bad answer.
+          # A retry truncates the file first, so the digest check holds.
+          curl -fsSL --connect-timeout 20 --max-time 60 --retry 5 -o "$tmp/cargo-cooldown-check.tar.gz" \
             "https://github.com/NomicFoundation/cargo-cooldown-check/releases/download/v${TOOL_COOLDOWN_CHECK_VERSION}/cargo-cooldown-check-v${TOOL_COOLDOWN_CHECK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
           echo "${TOOL_COOLDOWN_CHECK_SHA256}  $tmp/cargo-cooldown-check.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/cargo-cooldown-check.tar.gz" -C "$tmp" cargo-cooldown-check

@@ -187,6 +187,20 @@ class WorkflowLintStepTests(unittest.TestCase):
             with self.subTest(uses=name):
                 self.assertIn("${%s}" % name, install)
 
+    def test_downloads_retry_transient_failures(self):
+        # GitHub's release downloads sometimes stall and then answer 504;
+        # without a retry, one such answer fails the caller's CI.
+        install = next(s for s in self.steps if s["name"] == "Install linters")["run"]
+        curls = [
+            line.strip() for line in install.replace("\\\n", " ").splitlines()
+            if line.strip().startswith("curl ")
+        ]
+        self.assertEqual(len(curls), 2)
+        for curl in curls:
+            for flag in ("--retry", "--connect-timeout", "--max-time"):
+                with self.subTest(curl=curl, flag=flag):
+                    self.assertIn(f" {flag} ", curl)
+
 
 if __name__ == "__main__":
     unittest.main()
