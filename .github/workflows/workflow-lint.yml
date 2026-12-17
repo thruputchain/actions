@@ -124,13 +124,17 @@ jobs:
             chmod +x "$bin/pyflakes"
           fi
 
+          # GitHub's release downloads sometimes stall and then answer 504.
+          # --max-time cuts a stall short, and --retry retries it and any
+          # 5xx (with backoff) rather than fail the job on one bad answer.
+          # A retry truncates the file first, so the digest check holds.
           tmp="$(mktemp -d)"
-          curl -fsSL -o "$tmp/actionlint.tar.gz" \
+          curl -fsSL --connect-timeout 20 --max-time 60 --retry 5 -o "$tmp/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v${TOOL_ACTIONLINT_VERSION}/actionlint_${TOOL_ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${TOOL_ACTIONLINT_SHA256}  $tmp/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
 
-          curl -fsSL -o "$tmp/zizmor.tar.gz" \
+          curl -fsSL --connect-timeout 20 --max-time 60 --retry 5 -o "$tmp/zizmor.tar.gz" \
             "https://github.com/zizmorcore/zizmor/releases/download/v${TOOL_ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
           echo "${TOOL_ZIZMOR_SHA256}  $tmp/zizmor.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/zizmor.tar.gz" -C "$tmp" zizmor
